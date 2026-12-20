@@ -7,6 +7,7 @@ import type { ApiErrorBody } from '@shareit/shared';
 import { loadConfig, type Config } from './config.ts';
 import { createDb, type DbClient } from './db/client.ts';
 import { authRoutes } from './auth/routes.ts';
+import { transferRoutes } from './transfers/routes.ts';
 import { createStorage, type Storage } from './storage/index.ts';
 import { LocalStorage, registerLocalBlobRoutes } from './storage/local.ts';
 
@@ -186,6 +187,7 @@ export async function buildApp(
   });
 
   await app.register(authRoutes);
+  await app.register(transferRoutes);
   if (config.STORAGE_DRIVER === 'local' && storage instanceof LocalStorage) {
     await registerLocalBlobRoutes(app, storage);
   }
