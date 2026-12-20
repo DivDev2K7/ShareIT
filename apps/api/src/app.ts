@@ -1,3 +1,4 @@
+import type { Writable } from 'node:stream';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
@@ -26,12 +27,53 @@ export class AppError extends Error {
   }
 }
 
+export type BuildAppOptions = {
+  loggerStream?: Writable;
+};
+
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-export async function buildApp(providedConfig?: Config): Promise<FastifyInstance> {
+function extractDbErrorInfo(err: unknown): { code?: string; message: string } | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const isDrizzleOrPg = 'query' in err || 'params' in err || ('code' in err && 'severity' in err);
+  if (!isDrizzleOrPg) return null;
+
+  let current: unknown = err;
+  while (
+    typeof current === 'object' &&
+    current !== null &&
+    'cause' in current &&
+    (current as { cause: unknown }).cause
+  ) {
+    current = (current as { cause: unknown }).cause;
+  }
+
+  if (typeof current === 'object' && current !== null) {
+    const code =
+      'code' in current && typeof (current as { code: unknown }).code === 'string'
+        ? (current as { code: string }).code
+        : undefined;
+    const message =
+      'message' in current && typeof (current as { message: unknown }).message === 'string'
+        ? (current as { message: string }).message
+        : 'Database error';
+    return { code, message };
+  }
+
+  return { message: 'Database error' };
+}
+
+export async function buildApp(
+  providedConfig?: Config,
+  options?: BuildAppOptions,
+): Promise<FastifyInstance> {
   const config = providedConfig ?? loadConfig();
   const { db, pool } = createDb(config.DATABASE_URL);
   const redis = new Redis(config.REDIS_URL);
+
+  const loggerOption = options?.loggerStream
+    ? { stream: options.loggerStream }
+    : config.NODE_ENV !== 'test';
 
   const app = Fastify({
     trustProxy:
@@ -39,7 +81,15 @@ export async function buildApp(providedConfig?: Config): Promise<FastifyInstance
         ? (_address: string, hop: number) => hop < config.TRUST_PROXY_HOPS
         : false,
     disableRequestLogging: true,
-    logger: config.NODE_ENV !== 'test',
+    logger: loggerOption,
+  });
+
+  pool.on('error', (err) => {
+    app.log.error({ err: { message: err.message } }, 'Postgres pool error');
+  });
+
+  redis.on('error', (err) => {
+    app.log.error({ err: { message: err.message } }, 'Redis client error');
   });
 
   app.decorate('config', config);
@@ -80,6 +130,13 @@ export async function buildApp(providedConfig?: Config): Promise<FastifyInstance
     done();
   });
 
+  app.setNotFoundHandler((_request, reply) => {
+    const body: ApiErrorBody = {
+      error: { code: 'not_found', message: 'Route not found.' },
+    };
+    return reply.status(404).send(body);
+  });
+
   app.setErrorHandler((err: FastifyError | AppError | Error, _request, reply) => {
     if (err instanceof AppError) {
       const body: ApiErrorBody = {
@@ -105,7 +162,13 @@ export async function buildApp(providedConfig?: Config): Promise<FastifyInstance
       return reply.status(statusCode).send(body);
     }
 
-    app.log.error({ err }, 'Unhandled error');
+    const dbErr = extractDbErrorInfo(err);
+    if (dbErr) {
+      app.log.error({ dbError: dbErr }, 'Database error');
+    } else {
+      app.log.error({ err }, 'Unhandled error');
+    }
+
     const body: ApiErrorBody = {
       error: { code: 'internal_error', message: 'Something went wrong.' },
     };

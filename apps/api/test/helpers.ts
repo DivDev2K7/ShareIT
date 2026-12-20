@@ -1,4 +1,4 @@
-import { buildApp } from '../src/app.ts';
+import { buildApp, type BuildAppOptions } from '../src/app.ts';
 import { loadConfig, type Config } from '../src/config.ts';
 
 export const TEST_ENV: Record<string, string> = {
@@ -17,8 +17,11 @@ export function createTestConfig(overrides: Partial<Record<string, string | unde
   return loadConfig({ ...TEST_ENV, ...overrides });
 }
 
-export async function createTestApp(overrides: Partial<Record<string, string | undefined>> = {}) {
+export async function createTestApp(
+  overrides: Partial<Record<string, string | undefined>> = {},
+  options?: BuildAppOptions,
+) {
   const config = createTestConfig(overrides);
-  const app = await buildApp(config);
+  const app = await buildApp(config, options);
   return { app, config };
 }

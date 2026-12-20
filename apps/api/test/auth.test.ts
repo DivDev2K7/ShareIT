@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestApp } from './helpers.ts';
@@ -186,5 +187,57 @@ describe('Task 2: database and accounts', () => {
       payload: { email: 'a@b.com', password: 'correct-horse-battery' },
     });
     expect(res.statusCode).toBe(403);
+  });
+
+  it('rate limits login by IP across different emails: 101st login gets 429', async () => {
+    for (let i = 0; i < 100; i++) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { email: `user${i}@example.com`, password: 'wrong-password-123' },
+      });
+      expect(res.statusCode).toBe(401);
+    }
+
+    const res101 = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'user100@example.com', password: 'wrong-password-123' },
+    });
+    expect(res101.statusCode).toBe(429);
+  });
+
+  it('never logs password hashes or emails when a database insert fails', async () => {
+    const chunks: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _encoding, callback) {
+        chunks.push(chunk.toString());
+        callback();
+      },
+    });
+
+    const { app: loggedApp } = await createTestApp({}, { loggerStream: logStream });
+    const { db, pool } = createDb(TEST_ENV.DATABASE_URL!);
+    try {
+      await db.execute(
+        sql`ALTER TABLE users ADD CONSTRAINT fail_leak_insert CHECK (email <> 'leak@example.com')`,
+      );
+
+      const res = await loggedApp.inject({
+        method: 'POST',
+        url: '/api/auth/signup',
+        payload: { email: 'leak@example.com', password: 'correct-horse-battery' },
+      });
+      expect(res.statusCode).toBe(500);
+
+      const logs = chunks.join('');
+      expect(logs.length).toBeGreaterThan(0);
+      expect(logs).not.toContain('$argon2');
+      expect(logs).not.toContain('leak@example.com');
+    } finally {
+      await db.execute(sql`ALTER TABLE users DROP CONSTRAINT IF EXISTS fail_leak_insert`);
+      await pool.end();
+      await loggedApp.close();
+    }
   });
 });

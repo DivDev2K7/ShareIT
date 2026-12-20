@@ -78,9 +78,22 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+const LOGIN_IP_WINDOW_SECONDS = 15 * 60;
+const LOGIN_IP_MAX = 100;
+
   app.post(
     '/api/auth/login',
     {
+      onRequest: async (req) => {
+        const key = `ratelimit:login_ip:${req.ip}`;
+        const count = await app.redis.incr(key);
+        if (count === 1) {
+          await app.redis.expire(key, LOGIN_IP_WINDOW_SECONDS);
+        }
+        if (count > LOGIN_IP_MAX) {
+          throw new AppError(429, 'rate_limited', 'Too many requests. Please try again later.');
+        }
+      },
       config: {
         rateLimit: {
           max: 10,

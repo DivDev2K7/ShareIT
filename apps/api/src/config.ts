@@ -1,4 +1,7 @@
+import path from 'node:path';
 import { z } from 'zod';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 
 const configSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -22,5 +25,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .join('; ');
     throw new Error(`Invalid environment configuration: ${details}`);
   }
-  return parsed.data;
+  const data = parsed.data;
+  if (!path.isAbsolute(data.LOCAL_STORAGE_DIR)) {
+    data.LOCAL_STORAGE_DIR = path.resolve(REPO_ROOT, data.LOCAL_STORAGE_DIR);
+  }
+  return data;
 }
