@@ -9,6 +9,7 @@ import { createDb, type DbClient } from './db/client.ts';
 import { authRoutes } from './auth/routes.ts';
 import { transferRoutes } from './transfers/routes.ts';
 import { vaultRoutes } from './vault/routes.ts';
+import { statsRoutes } from './stats/routes.ts';
 import { createStorage, type Storage } from './storage/index.ts';
 import { LocalStorage, registerLocalBlobRoutes } from './storage/local.ts';
 
@@ -190,6 +191,7 @@ export async function buildApp(
   await app.register(authRoutes);
   await app.register(transferRoutes);
   await app.register(vaultRoutes);
+  await app.register(statsRoutes);
   if (config.STORAGE_DRIVER === 'local' && storage instanceof LocalStorage) {
     await registerLocalBlobRoutes(app, storage);
   }
