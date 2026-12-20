@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Background } from './components/Background.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { useUser } from './lib/auth.tsx';
+import { PendingUploadProvider } from './lib/pendingUpload.tsx';
+import { Home } from './pages/Home.tsx';
 import { Landing } from './pages/Landing.tsx';
 import { Login } from './pages/Login.tsx';
 import { Signup } from './pages/Signup.tsx';
@@ -41,21 +43,22 @@ function PlaceholderPage({ title }: { title: string }) {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Background />
-        <TopBar />
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/signup" element={<Signup />} />
-          <Route
-            path="/home"
-            element={
-              <RequireAuth>
-                <PlaceholderPage title="Home" />
-              </RequireAuth>
-            }
-          />
+      <PendingUploadProvider>
+        <BrowserRouter>
+          <Background />
+          <TopBar />
+          <Routes>
+            <Route path="/" element={<Landing />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/signup" element={<Signup />} />
+            <Route
+              path="/home"
+              element={
+                <RequireAuth>
+                  <Home />
+                </RequireAuth>
+              }
+            />
           <Route
             path="/history"
             element={
@@ -75,7 +78,8 @@ export function App() {
           <Route path="/vault/:token" element={<PlaceholderPage title="Vault" />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-      </BrowserRouter>
+        </BrowserRouter>
+      </PendingUploadProvider>
     </QueryClientProvider>
   );
 }

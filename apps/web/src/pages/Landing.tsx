@@ -1,8 +1,7 @@
 import { Link, Navigate } from 'react-router-dom';
-import { Lock, Plus, ShieldCheck, Timer } from 'lucide-react';
+import { Lock, ShieldCheck, Timer } from 'lucide-react';
 import { useUser } from '../lib/auth.tsx';
-import { Card } from '../components/Card.tsx';
-import { Button } from '../components/Button.tsx';
+import { UploadCard } from '../components/UploadCard.tsx';
 
 export function Landing() {
   const { user } = useUser();
@@ -14,25 +13,7 @@ export function Landing() {
   return (
     <div>
       <section className="mx-auto flex min-h-[calc(100vh-5.5rem)] w-full max-w-6xl flex-col items-center justify-center gap-10 px-4 py-8 sm:px-8 md:flex-row md:justify-between">
-        <Card>
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent text-white">
-                <Plus className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Add files</h2>
-                <p className="text-xs text-slate-600">Up to 100 MB, encrypted in your browser</p>
-              </div>
-            </div>
-            <p className="text-sm text-slate-600">
-              Sign up or log in to encrypt files in your browser and create a temporary link.
-            </p>
-            <Link to="/signup" className="block">
-              <Button type="button">Get started</Button>
-            </Link>
-          </div>
-        </Card>
+        <UploadCard />
 
         <div className="max-w-lg rounded-3xl bg-slate-950/60 p-8 text-white shadow-xl backdrop-blur-md">
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
