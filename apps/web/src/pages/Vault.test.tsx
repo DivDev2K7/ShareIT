@@ -218,11 +218,16 @@ describe('Vault page', () => {
     activeRoot = root;
     activeContainer = container;
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(20);
-    });
-
-    expect(container.textContent).toContain('report.pdf');
+    // Web Crypto runs in real time, so fake timers alone cannot wait for it.
+    await vi.waitFor(
+      async () => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(container.textContent).toContain('report.pdf');
+      },
+      { timeout: 3000, interval: 5 },
+    );
     expect(container.textContent).toMatch(/3\s*days,\s*2\s*hours/i);
     expect(container.textContent).toContain('This uses 1 of 5 remaining downloads.');
 
