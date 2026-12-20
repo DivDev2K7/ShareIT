@@ -1,5 +1,6 @@
 import type { Config } from '../config.ts';
 import { LocalStorage } from './local.ts';
+import { S3Storage } from './s3.ts';
 
 export interface Storage {
   signedPutUrl(key: string, sizeBytes: number): Promise<string>;
@@ -12,5 +13,9 @@ export function createStorage(config: Config): Storage {
   if (config.STORAGE_DRIVER === 'local') {
     return new LocalStorage(config.LOCAL_STORAGE_DIR, config.SIGNING_SECRET);
   }
-  throw new Error(`Unsupported STORAGE_DRIVER: ${config.STORAGE_DRIVER}`);
+  return new S3Storage({
+    bucket: config.S3_BUCKET!,
+    endpoint: config.S3_ENDPOINT!,
+    region: config.S3_REGION,
+  });
 }

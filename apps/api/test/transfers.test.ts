@@ -407,4 +407,86 @@ describe('Task 4: transfers create, complete, list, delete', () => {
     const all = [...b1.items, ...b2.items].map((x) => x.id);
     expect(new Set(all).size).toBe(25);
   });
+
+  it('enforces MAX_STORED_BYTES cap with 503 storage_full, handles races, and frees space when object_deleted_at is set', async () => {
+    const { app: cappedApp } = await createTestApp({ MAX_STORED_BYTES: '200' });
+    try {
+      const cookie = await signupUser(cappedApp, 'cap@example.com');
+
+      // 100 bytes -> 201
+      const r1 = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/transfers',
+        headers: { cookie },
+        payload: { sizeBytes: 100, encryptedMeta: 'm1', expirySeconds: 600, maxDownloads: 1 },
+      });
+      expect(r1.statusCode).toBe(201);
+      const id1 = r1.json().id as string;
+
+      // 101 bytes (total 201 > 200) -> 503 storage_full
+      const rOver = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/transfers',
+        headers: { cookie },
+        payload: { sizeBytes: 101, encryptedMeta: 'm-over', expirySeconds: 600, maxDownloads: 1 },
+      });
+      expect(rOver.statusCode).toBe(503);
+      expect(rOver.json()).toEqual({
+        error: {
+          code: 'storage_full',
+          message: 'ShareIt is full right now. Please try again later.',
+        },
+      });
+
+      // Exact limit (100 + 100 = 200) -> 201
+      const rExact = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/transfers',
+        headers: { cookie },
+        payload: { sizeBytes: 100, encryptedMeta: 'm2', expirySeconds: 600, maxDownloads: 1 },
+      });
+      expect(rExact.statusCode).toBe(201);
+      const id2 = rExact.json().id as string;
+
+      // Free 100 bytes by setting object_deleted_at on id1 -> 100 bytes left
+      await cappedApp.db
+        .update(transfers)
+        .set({ objectDeletedAt: new Date() })
+        .where(eq(transfers.id, id1));
+
+      // Two simultaneous 60-byte requests for the last 100 bytes -> one 201, one 503
+      const [p1, p2] = await Promise.all([
+        cappedApp.inject({
+          method: 'POST',
+          url: '/api/transfers',
+          headers: { cookie },
+          payload: { sizeBytes: 60, encryptedMeta: 'race-1', expirySeconds: 600, maxDownloads: 1 },
+        }),
+        cappedApp.inject({
+          method: 'POST',
+          url: '/api/transfers',
+          headers: { cookie },
+          payload: { sizeBytes: 60, encryptedMeta: 'race-2', expirySeconds: 600, maxDownloads: 1 },
+        }),
+      ]);
+      const statuses = [p1.statusCode, p2.statusCode].sort((a, b) => a - b);
+      expect(statuses).toEqual([201, 503]);
+
+      // Free id2 too -> space returns
+      await cappedApp.db
+        .update(transfers)
+        .set({ objectDeletedAt: new Date() })
+        .where(eq(transfers.id, id2));
+
+      const rFreed = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/transfers',
+        headers: { cookie },
+        payload: { sizeBytes: 100, encryptedMeta: 'freed', expirySeconds: 600, maxDownloads: 1 },
+      });
+      expect(rFreed.statusCode).toBe(201);
+    } finally {
+      await cappedApp.close();
+    }
+  });
 });

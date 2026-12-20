@@ -1,12 +1,14 @@
+import argparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 import os
 import signal
+import sys
 import threading
 import psycopg
 
-from storage import LocalStorage
+from storage import LocalStorage, S3Storage
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,6 +24,13 @@ POLL_INTERVAL_SECONDS = 300
 class CleanupResult:
     purged: int
     failed: int
+
+
+def create_storage():
+    driver = os.environ.get("STORAGE_DRIVER", "local")
+    if driver == "s3":
+        return S3Storage(os.environ["S3_BUCKET"], os.environ.get("S3_ENDPOINT"))
+    return LocalStorage(os.environ.get("LOCAL_STORAGE_DIR", "/app/storage-data"))
 
 
 def _determine_reason(status: str, downloads_left: int, expires_at: datetime | None, now: datetime) -> str:
@@ -109,9 +118,24 @@ def run_cleanup(conn: psycopg.Connection, storage, now: datetime) -> CleanupResu
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="ShareIt cleanup worker")
+    parser.add_argument("--once", action="store_true", help="Run cleanup once and exit")
+    args = parser.parse_args()
+
     database_url = os.environ["DATABASE_URL"]
-    storage_dir = os.environ.get("LOCAL_STORAGE_DIR", "/app/storage-data")
-    storage = LocalStorage(storage_dir)
+    storage = create_storage()
+
+    if args.once:
+        try:
+            with psycopg.connect(database_url) as conn:
+                result = run_cleanup(conn, storage, datetime.now(timezone.utc))
+                logger.info("Cleanup run complete: purged=%d failed=%d", result.purged, result.failed)
+                if result.failed > 0:
+                    sys.exit(1)
+        except Exception as exc:
+            logger.error("Cleanup run failed: %s", exc)
+            sys.exit(1)
+        return
 
     stop_event = threading.Event()
 

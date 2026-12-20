@@ -1,11 +1,13 @@
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import subprocess
+import sys
 import uuid
 import psycopg
 import pytest
 
-from storage import LocalStorage
+from storage import LocalStorage, S3Storage
 from worker import run_cleanup
 
 
@@ -276,6 +278,44 @@ def test_late_upload_after_delete_is_cleaned_once_row_is_one_hour_old(conn, tmp_
         assert cur.fetchone()[0] is not None
 
 
+def test_s3_storage_deletes_uuid_and_refuses_non_uuid():
+    calls = []
+
+    class StubS3Client:
+        def delete_object(self, **kwargs):
+            calls.append(kwargs)
+
+    storage = S3Storage("my-bucket", "https://fly.storage.tigris.dev", client=StubS3Client())
+
+    with pytest.raises(ValueError):
+        storage.delete("../bad-key")
+    assert calls == []
+
+    valid_key = str(uuid.uuid4())
+    storage.delete(valid_key)
+    assert calls == [{"Bucket": "my-bucket", "Key": valid_key}]
+
+
+def test_worker_once_cli_exit_codes(conn, tmp_path: Path):
+    env_ok = {
+        **os.environ,
+        "DATABASE_URL": DATABASE_URL,
+        "STORAGE_DRIVER": "local",
+        "LOCAL_STORAGE_DIR": str(tmp_path),
+    }
+    res_ok = subprocess.run([sys.executable, "worker.py", "--once"], env=env_ok, capture_output=True)
+    assert res_ok.returncode == 0
+
+    env_bad = {
+        **os.environ,
+        "DATABASE_URL": "postgresql://shareit:shareit@127.0.0.1:59999/nope",
+        "STORAGE_DRIVER": "local",
+        "LOCAL_STORAGE_DIR": str(tmp_path),
+    }
+    res_bad = subprocess.run([sys.executable, "worker.py", "--once"], env=env_bad, capture_output=True)
+    assert res_bad.returncode != 0
+
+
 def test_newer_expired_transfer_marks_deleted_with_null_object_deleted_at_until_one_hour_old(
     conn, tmp_path: Path
 ):
@@ -318,3 +358,41 @@ def test_newer_expired_transfer_marks_deleted_with_null_object_deleted_at_until_
     with conn.cursor() as cur:
         cur.execute("SELECT object_deleted_at FROM transfers WHERE id = %s", (tid,))
         assert cur.fetchone()[0] is not None
+
+
+def test_s3_storage_deletes_uuid_and_refuses_non_uuid():
+    calls = []
+
+    class StubS3Client:
+        def delete_object(self, **kwargs):
+            calls.append(kwargs)
+
+    storage = S3Storage("my-bucket", "https://fly.storage.tigris.dev", client=StubS3Client())
+
+    with pytest.raises(ValueError):
+        storage.delete("../bad-key")
+    assert calls == []
+
+    valid_key = str(uuid.uuid4())
+    storage.delete(valid_key)
+    assert calls == [{"Bucket": "my-bucket", "Key": valid_key}]
+
+
+def test_worker_once_cli_exit_codes(conn, tmp_path: Path):
+    env_ok = {
+        **os.environ,
+        "DATABASE_URL": DATABASE_URL,
+        "STORAGE_DRIVER": "local",
+        "LOCAL_STORAGE_DIR": str(tmp_path),
+    }
+    res_ok = subprocess.run([sys.executable, "worker.py", "--once"], env=env_ok, capture_output=True)
+    assert res_ok.returncode == 0
+
+    env_bad = {
+        **os.environ,
+        "DATABASE_URL": "postgresql://shareit:shareit@127.0.0.1:59999/nope",
+        "STORAGE_DRIVER": "local",
+        "LOCAL_STORAGE_DIR": str(tmp_path),
+    }
+    res_bad = subprocess.run([sys.executable, "worker.py", "--once"], env=env_bad, capture_output=True)
+    assert res_bad.returncode != 0

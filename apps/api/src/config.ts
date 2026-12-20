@@ -12,6 +12,10 @@ const configSchema = z.object({
   SIGNING_SECRET: z.string().min(32, 'SIGNING_SECRET must be at least 32 characters'),
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   LOCAL_STORAGE_DIR: z.string().min(1).default('./storage-data'),
+  S3_ENDPOINT: z.string().optional(),
+  S3_BUCKET: z.string().optional(),
+  S3_REGION: z.string().min(1).default('auto'),
+  MAX_STORED_BYTES: z.coerce.number().int().min(0).default(4_000_000_000),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
 });
 
@@ -26,6 +30,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid environment configuration: ${details}`);
   }
   const data = parsed.data;
+  if (data.STORAGE_DRIVER === 's3') {
+    if (!data.S3_ENDPOINT) {
+      throw new Error('Invalid environment configuration: S3_ENDPOINT is required when STORAGE_DRIVER=s3');
+    }
+    if (!data.S3_BUCKET) {
+      throw new Error('Invalid environment configuration: S3_BUCKET is required when STORAGE_DRIVER=s3');
+    }
+  }
   if (!path.isAbsolute(data.LOCAL_STORAGE_DIR)) {
     data.LOCAL_STORAGE_DIR = path.resolve(REPO_ROOT, data.LOCAL_STORAGE_DIR);
   }

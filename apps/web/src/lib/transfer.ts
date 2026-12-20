@@ -43,6 +43,7 @@ function uploadBlobWithProgress(
 
     xhr.open('PUT', url);
     xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.setRequestHeader('If-None-Match', '*');
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && ev.total > 0) {

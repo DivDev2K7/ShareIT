@@ -109,6 +109,21 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
     const passkeyHash = passkey ? await hash(passkey) : null;
 
     const created = await app.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(1)`);
+
+      const [storedRow] = await tx
+        .select({ totalBytes: sql<string>`COALESCE(sum(size_bytes), 0)::bigint` })
+        .from(transfers)
+        .where(isNull(transfers.objectDeletedAt));
+
+      if (Number(storedRow?.totalBytes ?? 0) + sizeBytes > app.config.MAX_STORED_BYTES) {
+        throw new AppError(
+          503,
+          'storage_full',
+          'ShareIt is full right now. Please try again later.',
+        );
+      }
+
       await tx.execute(sql`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`);
 
       const [countRow] = await tx
