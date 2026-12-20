@@ -17,7 +17,7 @@ services:
       - key: MAX_STORED_BYTES
         value: "4000000000"
       - key: TRUST_PROXY_HOPS
-        value: "2"
+        value: "3"
       - key: WEB_DIST
         value: /app/apps/web/dist
       - key: DATABASE_URL
