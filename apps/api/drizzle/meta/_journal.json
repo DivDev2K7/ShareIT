@@ -15,6 +15,13 @@
       "when": 1797746836918,
       "tag": "0001_neat_the_hand",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797747578289,
+      "tag": "0002_quick_redwing",
+      "breakpoints": true
     }
   ]
 }

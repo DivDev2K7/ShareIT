@@ -242,3 +242,79 @@ def test_local_storage_refuses_non_uuid_and_deletes_nothing(tmp_path: Path):
     assert secret.exists()
     # Missing valid UUID does not raise
     storage.delete(str(uuid.uuid4()))
+
+
+def test_late_upload_after_delete_is_cleaned_once_row_is_one_hour_old(conn, tmp_path: Path):
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    user_id = insert_user(conn, "late-del@example.com")
+    storage = LocalStorage(tmp_path)
+
+    # Deleted when created 10 minutes ago; a late PUT writes the file
+    tid, key = insert_transfer(
+        conn,
+        user_id,
+        status="deleted",
+        deleted_reason="user",
+        created_at=now - timedelta(minutes=10),
+        deleted_at=now - timedelta(minutes=5),
+        object_deleted_at=None,
+    )
+    (tmp_path / key).write_bytes(b"late-put")
+
+    # While < 1 hour old, worker skips it so it can catch late uploads later
+    res1 = run_cleanup(conn, storage, now)
+    assert res1.purged == 0
+    assert (tmp_path / key).exists()
+
+    # Once >= 1 hour old, worker deletes the file and sets object_deleted_at
+    res2 = run_cleanup(conn, storage, now + timedelta(minutes=51))
+    assert res2.purged == 1
+    assert not (tmp_path / key).exists()
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT object_deleted_at FROM transfers WHERE id = %s", (tid,))
+        assert cur.fetchone()[0] is not None
+
+
+def test_newer_expired_transfer_marks_deleted_with_null_object_deleted_at_until_one_hour_old(
+    conn, tmp_path: Path
+):
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    user_id = insert_user(conn, "new-exp@example.com")
+    storage = LocalStorage(tmp_path)
+
+    # Created 5 minutes ago, expired 4 minutes ago
+    tid, key = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        downloads_left=2,
+        created_at=now - timedelta(minutes=5),
+        expires_at=now - timedelta(minutes=4),
+    )
+    (tmp_path / key).write_bytes(b"cipher")
+
+    # First run: deletes object and marks row deleted, but leaves object_deleted_at NULL
+    res1 = run_cleanup(conn, storage, now)
+    assert res1.purged == 1
+    assert not (tmp_path / key).exists()
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT status, deleted_reason, object_deleted_at FROM transfers WHERE id = %s",
+            (tid,),
+        )
+        status, reason, obj_del = cur.fetchone()
+        assert status == "deleted"
+        assert reason == "expired"
+        assert obj_del is None
+
+    # Simulate a late upload appearing while < 1 hour old
+    (tmp_path / key).write_bytes(b"late")
+    res2 = run_cleanup(conn, storage, now + timedelta(minutes=56))
+    assert res2.purged == 1
+    assert not (tmp_path / key).exists()
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT object_deleted_at FROM transfers WHERE id = %s", (tid,))
+        assert cur.fetchone()[0] is not None

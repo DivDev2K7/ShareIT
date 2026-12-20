@@ -5,7 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { createTestApp, TEST_ENV } from './helpers.ts';
 import { createDb } from '../src/db/client.ts';
-import { transfers } from '../src/db/schema.ts';
+import { downloadEvents, transfers, users } from '../src/db/schema.ts';
 
 async function signupUser(app: FastifyInstance, email: string) {
   const res = await app.inject({
@@ -245,5 +245,42 @@ describe('Task 7: download history and analytics', () => {
       sizeBytes: 333,
       downloadedAt: expect.any(String),
     });
+  });
+
+  it('lists 25 download events inside one millisecond as 20 and then 5 with no repeats', async () => {
+    const cookie = await signupUser(app, 'samems-d@example.com');
+    const created = await createAndCompleteTransfer(app, cookie, 100);
+    const [u] = await app.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, 'samems-d@example.com'));
+
+    const sameMs = new Date('2026-06-01T12:00:00.456Z');
+    await app.db.insert(downloadEvents).values(
+      Array.from({ length: 25 }, () => ({
+        transferId: created.id,
+        userId: u!.id,
+        createdAt: sameMs,
+      })),
+    );
+
+    const p1 = await app.inject({ method: 'GET', url: '/api/downloads', headers: { cookie } });
+    expect(p1.statusCode).toBe(200);
+    const b1 = p1.json() as { items: { id: string }[]; nextCursor: string | null };
+    expect(b1.items).toHaveLength(20);
+    expect(b1.nextCursor).not.toBeNull();
+
+    const p2 = await app.inject({
+      method: 'GET',
+      url: `/api/downloads?cursor=${encodeURIComponent(b1.nextCursor!)}`,
+      headers: { cookie },
+    });
+    expect(p2.statusCode).toBe(200);
+    const b2 = p2.json() as { items: { id: string }[]; nextCursor: string | null };
+    expect(b2.items).toHaveLength(5);
+    expect(b2.nextCursor).toBeNull();
+
+    const all = [...b1.items, ...b2.items].map((x) => x.id);
+    expect(new Set(all).size).toBe(25);
   });
 });

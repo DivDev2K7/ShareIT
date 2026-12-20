@@ -117,4 +117,36 @@ describe('Task 3: storage with signed URLs', () => {
     expect(res.statusCode).toBeGreaterThanOrEqual(400);
     expect(res.statusCode).toBeLessThan(500);
   });
+
+  it('second PUT gets 409 already_uploaded, leaves stored bytes unchanged, and leaves no .tmp file', async () => {
+    const key = crypto.randomUUID();
+    const firstPayload = Buffer.from('first-bytes');
+    const secondPayload = Buffer.from('second-byte');
+    const putUrl = await app.storage.signedPutUrl(key, firstPayload.length);
+
+    const put1 = await app.inject({
+      method: 'PUT',
+      url: putUrl,
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: firstPayload,
+    });
+    expect(put1.statusCode).toBe(200);
+
+    const put2 = await app.inject({
+      method: 'PUT',
+      url: putUrl,
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: secondPayload,
+    });
+    expect(put2.statusCode).toBe(409);
+    expect(put2.json().error.code).toBe('already_uploaded');
+
+    const getUrl = await app.storage.signedGetUrl(key);
+    const getRes = await app.inject({ method: 'GET', url: getUrl });
+    expect(getRes.statusCode).toBe(200);
+    expect(getRes.rawPayload).toEqual(firstPayload);
+
+    const files = await fs.readdir(storageDir);
+    expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
+  });
 });

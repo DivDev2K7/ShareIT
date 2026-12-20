@@ -25,7 +25,9 @@ export const transfers = pgTable(
     downloadsLeft: integer('downloads_left').notNull(),
     status: text('status').notNull(),
     deletedReason: text('deleted_reason'),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3, mode: 'date' })
+      .notNull()
+      .defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
     lastGrantAt: timestamp('last_grant_at', { withTimezone: true, mode: 'date' }),
     deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'date' }),
@@ -46,7 +48,9 @@ export const downloadEvents = pgTable(
       .notNull()
       .references(() => transfers.id),
     userId: uuid('user_id').references(() => users.id),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3, mode: 'date' })
+      .notNull()
+      .defaultNow(),
   },
   (table) => [
     index('download_events_transfer_idx').on(table.transferId),

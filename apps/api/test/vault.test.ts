@@ -192,6 +192,38 @@ describe('Task 5: vault unlock and download', () => {
     expect(sixth.statusCode).toBe(429);
   });
 
+  it('60 parallel wrong passkeys from one IP give 5 401s and 55 429s, token counter is 5, and correct passkey does not count', async () => {
+    const { cookie } = await signupUser(app, 'pkparallel@example.com');
+    const created = await createActiveTransfer(app, cookie, { passkey: 'right-passkey' });
+
+    const responses = await Promise.all(
+      Array.from({ length: 60 }, () =>
+        app.inject({
+          method: 'POST',
+          url: `/api/vault/${created.shareToken}/unlock`,
+          payload: { passkey: 'wrong-passkey' },
+        }),
+      ),
+    );
+
+    expect(responses.filter((r) => r.statusCode === 401)).toHaveLength(5);
+    expect(responses.filter((r) => r.statusCode === 429)).toHaveLength(55);
+
+    const tokenCount = await app.redis.get(`ratelimit:passkey_token:${created.shareToken}`);
+    expect(tokenCount).toBe('5');
+
+    // On a fresh transfer, a correct passkey leaves the token counter at 0
+    const created2 = await createActiveTransfer(app, cookie, { passkey: 'right-passkey' });
+    const ok = await app.inject({
+      method: 'POST',
+      url: `/api/vault/${created2.shareToken}/unlock`,
+      payload: { passkey: 'right-passkey' },
+    });
+    expect(ok.statusCode).toBe(200);
+    const tokenCount2 = await app.redis.get(`ratelimit:passkey_token:${created2.shareToken}`);
+    expect(tokenCount2).toBe('0');
+  });
+
   it('returns 401 when downloading without an access token or with one from another transfer', async () => {
     const { cookie } = await signupUser(app, 'acctok@example.com');
     const t1 = await createActiveTransfer(app, cookie);

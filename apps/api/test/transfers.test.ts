@@ -332,4 +332,79 @@ describe('Task 4: transfers create, complete, list, delete', () => {
     expect(new Set(allReturnedIds).size).toBe(25);
     expect(allReturnedIds).toEqual([...createdIds].reverse());
   });
+
+  it('60 parallel creates give exactly 20 201s and 40 409s', async () => {
+    const cookie = await signupUser(app, 'parallel60@example.com');
+    const responses = await Promise.all(
+      Array.from({ length: 60 }, () =>
+        app.inject({
+          method: 'POST',
+          url: '/api/transfers',
+          headers: { cookie },
+          payload: { sizeBytes: 64, encryptedMeta: 'meta', expirySeconds: 600, maxDownloads: 1 },
+        }),
+      ),
+    );
+    expect(responses.filter((r) => r.statusCode === 201)).toHaveLength(20);
+    expect(responses.filter((r) => r.statusCode === 409)).toHaveLength(40);
+  });
+
+  it('completing a pending row created 61 minutes ago gets 409 invalid_state', async () => {
+    const cookie = await signupUser(app, 'stale61@example.com');
+    const created = await createAndUploadTransfer(app, cookie);
+
+    await app.db
+      .update(transfers)
+      .set({ createdAt: new Date(Date.now() - 61 * 60 * 1000) })
+      .where(eq(transfers.id, created.id));
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/transfers/${created.id}/complete`,
+      headers: { cookie },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('invalid_state');
+  });
+
+  it('lists 25 transfers created in the same millisecond as 20 and then 5 with no repeats', async () => {
+    const cookie = await signupUser(app, 'samems-t@example.com');
+    const sameMs = new Date('2026-06-01T12:00:00.123Z');
+
+    // Create 15 deleted + 10 pending = 25, then set all createdAt to sameMs
+    const ids: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/transfers',
+        headers: { cookie },
+        payload: { sizeBytes: 64, encryptedMeta: `m-${i}`, expirySeconds: 600, maxDownloads: 1 },
+      });
+      const id = res.json().id as string;
+      ids.push(id);
+      if (i < 15) {
+        await app.inject({ method: 'DELETE', url: `/api/transfers/${id}`, headers: { cookie } });
+      }
+    }
+    await app.db.update(transfers).set({ createdAt: sameMs });
+
+    const page1 = await app.inject({ method: 'GET', url: '/api/transfers', headers: { cookie } });
+    expect(page1.statusCode).toBe(200);
+    const b1 = page1.json() as { items: { id: string }[]; nextCursor: string | null };
+    expect(b1.items).toHaveLength(20);
+    expect(b1.nextCursor).not.toBeNull();
+
+    const page2 = await app.inject({
+      method: 'GET',
+      url: `/api/transfers?cursor=${encodeURIComponent(b1.nextCursor!)}`,
+      headers: { cookie },
+    });
+    expect(page2.statusCode).toBe(200);
+    const b2 = page2.json() as { items: { id: string }[]; nextCursor: string | null };
+    expect(b2.items).toHaveLength(5);
+    expect(b2.nextCursor).toBeNull();
+
+    const all = [...b1.items, ...b2.items].map((x) => x.id);
+    expect(new Set(all).size).toBe(25);
+  });
 });

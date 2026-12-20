@@ -46,12 +46,12 @@ def run_cleanup(conn: psycopg.Connection, storage, now: datetime) -> CleanupResu
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, storage_key, status, downloads_left, expires_at
+                SELECT id, storage_key, status, downloads_left, expires_at, created_at
                 FROM transfers
                 WHERE object_deleted_at IS NULL
                   AND NOT (id = ANY(%s::uuid[]))
                   AND (
-                    status = 'deleted'
+                    (status = 'deleted' AND created_at <= %s)
                     OR (status = 'pending' AND created_at <= %s)
                     OR (
                       status = 'active'
@@ -62,15 +62,17 @@ def run_cleanup(conn: psycopg.Connection, storage, now: datetime) -> CleanupResu
                 ORDER BY created_at ASC
                 LIMIT %s
                 """,
-                (failed_ids, abandoned_cutoff, now, grant_cutoff, BATCH_SIZE),
+                (failed_ids, abandoned_cutoff, abandoned_cutoff, now, grant_cutoff, BATCH_SIZE),
             )
             rows = cur.fetchall()
 
         if not rows:
             break
 
-        for row_id, storage_key, status, downloads_left, expires_at in rows:
+        for row_id, storage_key, status, downloads_left, expires_at, created_at in rows:
             row_id_str = str(row_id)
+            is_old = created_at <= abandoned_cutoff
+            obj_deleted_at = now if is_old else None
             try:
                 storage.delete(storage_key)
                 with conn.cursor() as cur:
@@ -90,7 +92,7 @@ def run_cleanup(conn: psycopg.Connection, storage, now: datetime) -> CleanupResu
                                 object_deleted_at = %s
                             WHERE id = %s
                             """,
-                            (reason, now, now, row_id),
+                            (reason, now, obj_deleted_at, row_id),
                         )
                 conn.commit()
                 purged += 1

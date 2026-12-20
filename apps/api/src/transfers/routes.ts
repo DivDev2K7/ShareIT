@@ -104,56 +104,61 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const { sizeBytes, encryptedMeta, expirySeconds, maxDownloads, passkey } = parsed.data;
-
-    const [countRow] = await app.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(transfers)
-      .where(
-        and(
-          eq(transfers.userId, user.id),
-          or(
-            eq(transfers.status, 'pending'),
-            and(
-              eq(transfers.status, 'active'),
-              gt(transfers.downloadsLeft, 0),
-              or(isNull(transfers.expiresAt), gt(transfers.expiresAt, sql`now()`)),
-            ),
-          ),
-        ),
-      );
-
-    if ((countRow?.count ?? 0) >= MAX_LIVE_TRANSFERS) {
-      throw new AppError(
-        409,
-        'too_many_transfers',
-        `You can have at most ${MAX_LIVE_TRANSFERS} active or pending transfers.`,
-      );
-    }
-
     const shareToken = crypto.randomBytes(32).toString('base64url');
     const storageKey = crypto.randomUUID();
     const passkeyHash = passkey ? await hash(passkey) : null;
 
-    const [created] = await app.db
-      .insert(transfers)
-      .values({
-        userId: user.id,
-        shareToken,
-        storageKey,
-        encryptedMeta,
-        sizeBytes,
-        passkeyHash,
-        expirySeconds,
-        maxDownloads,
-        downloadsLeft: maxDownloads,
-        status: 'pending',
-      })
-      .returning({
-        id: transfers.id,
-        shareToken: transfers.shareToken,
-        storageKey: transfers.storageKey,
-        sizeBytes: transfers.sizeBytes,
-      });
+    const created = await app.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`);
+
+      const [countRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(transfers)
+        .where(
+          and(
+            eq(transfers.userId, user.id),
+            or(
+              eq(transfers.status, 'pending'),
+              and(
+                eq(transfers.status, 'active'),
+                gt(transfers.downloadsLeft, 0),
+                or(isNull(transfers.expiresAt), gt(transfers.expiresAt, sql`now()`)),
+              ),
+            ),
+          ),
+        );
+
+      if ((countRow?.count ?? 0) >= MAX_LIVE_TRANSFERS) {
+        throw new AppError(
+          409,
+          'too_many_transfers',
+          `You can have at most ${MAX_LIVE_TRANSFERS} active or pending transfers.`,
+        );
+      }
+
+      const [row] = await tx
+        .insert(transfers)
+        .values({
+          userId: user.id,
+          shareToken,
+          storageKey,
+          encryptedMeta,
+          sizeBytes,
+          passkeyHash,
+          expirySeconds,
+          maxDownloads,
+          downloadsLeft: maxDownloads,
+          status: 'pending',
+        })
+        .returning({
+          id: transfers.id,
+          shareToken: transfers.shareToken,
+          storageKey: transfers.storageKey,
+          sizeBytes: transfers.sizeBytes,
+        });
+
+      return row;
+    });
 
     if (!created) {
       throw new AppError(500, 'internal_error', 'Failed to create transfer.');
@@ -211,6 +216,7 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
           eq(transfers.id, id),
           eq(transfers.userId, user.id),
           eq(transfers.status, 'pending'),
+          gt(transfers.createdAt, sql`now() - interval '1 hour'`),
         ),
       )
       .returning();
@@ -296,10 +302,6 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
     }
 
     await app.storage.delete(deleted.storageKey);
-    await app.db
-      .update(transfers)
-      .set({ objectDeletedAt: sql`now()` })
-      .where(eq(transfers.id, deleted.id));
     return reply.status(204).send();
   });
 }

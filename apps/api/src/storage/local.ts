@@ -168,11 +168,22 @@ export async function registerLocalBlobRoutes(
 
       try {
         await pipeline(bodyStream, limiter, fs.createWriteStream(tmpPath));
-        await fsp.rename(tmpPath, filePath);
+        try {
+          await fsp.link(tmpPath, filePath);
+        } catch (err: unknown) {
+          if (
+            typeof err === 'object' &&
+            err !== null &&
+            'code' in err &&
+            (err as { code: unknown }).code === 'EEXIST'
+          ) {
+            throw new AppError(409, 'already_uploaded', 'File has already been uploaded.');
+          }
+          throw err;
+        }
         return reply.status(200).send({ ok: true });
-      } catch (err) {
+      } finally {
         await fsp.rm(tmpPath, { force: true });
-        throw err;
       }
     });
 

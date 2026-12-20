@@ -13,12 +13,33 @@ const PASSKEY_IP_WINDOW_SECONDS = 15 * 60;
 const PASSKEY_TOKEN_MAX = 100;
 const PASSKEY_TOKEN_WINDOW_SECONDS = 60 * 60;
 
-const INCR_WITH_EXPIRE_LUA = `
-local c = redis.call('INCR', KEYS[1])
-if c == 1 then
-  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+const PASSKEY_ACQUIRE_LUA = `
+local ipCount = tonumber(redis.call('GET', KEYS[1]) or '0')
+local tokenCount = tonumber(redis.call('GET', KEYS[2]) or '0')
+if ipCount >= tonumber(ARGV[1]) or tokenCount >= tonumber(ARGV[3]) then
+  return 0
 end
-return c
+local c1 = redis.call('INCR', KEYS[1])
+if c1 == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+local c2 = redis.call('INCR', KEYS[2])
+if c2 == 1 then
+  redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
+end
+return 1
+`;
+
+const PASSKEY_REFUND_LUA = `
+for i = 1, #KEYS do
+  if redis.call('EXISTS', KEYS[i]) == 1 then
+    local v = redis.call('DECR', KEYS[i])
+    if v < 0 then
+      redis.call('SET', KEYS[i], 0, 'KEEPTTL')
+    end
+  end
+end
+return 1
 `;
 
 export async function vaultRoutes(app: FastifyInstance): Promise<void> {
@@ -55,11 +76,19 @@ export async function vaultRoutes(app: FastifyInstance): Promise<void> {
       const ipKey = `ratelimit:passkey_ip:${token}:${req.ip}`;
       const tokenKey = `ratelimit:passkey_token:${token}`;
 
-      const [ipCountRaw, tokenCountRaw] = await Promise.all([
-        app.redis.get(ipKey),
-        app.redis.get(tokenKey),
-      ]);
-      if (Number(ipCountRaw ?? 0) >= PASSKEY_IP_MAX || Number(tokenCountRaw ?? 0) >= PASSKEY_TOKEN_MAX) {
+      const acquired = Number(
+        await app.redis.eval(
+          PASSKEY_ACQUIRE_LUA,
+          2,
+          ipKey,
+          tokenKey,
+          PASSKEY_IP_MAX,
+          PASSKEY_IP_WINDOW_SECONDS,
+          PASSKEY_TOKEN_MAX,
+          PASSKEY_TOKEN_WINDOW_SECONDS,
+        ),
+      );
+      if (acquired !== 1) {
         throw new AppError(429, 'rate_limited', 'Too many failed passkey attempts.');
       }
 
@@ -70,12 +99,10 @@ export async function vaultRoutes(app: FastifyInstance): Promise<void> {
         passkey.length > 0 && passkey.length <= 128 && (await verify(row.passkeyHash, passkey));
 
       if (!valid) {
-        await Promise.all([
-          app.redis.eval(INCR_WITH_EXPIRE_LUA, 1, ipKey, PASSKEY_IP_WINDOW_SECONDS),
-          app.redis.eval(INCR_WITH_EXPIRE_LUA, 1, tokenKey, PASSKEY_TOKEN_WINDOW_SECONDS),
-        ]);
         throw new AppError(401, 'invalid_passkey', 'Invalid passkey.');
       }
+
+      await app.redis.eval(PASSKEY_REFUND_LUA, 2, ipKey, tokenKey);
     }
 
     const accessToken = crypto.randomBytes(32).toString('base64url');
