@@ -7,8 +7,7 @@ export function TopBar() {
   const navigate = useNavigate();
 
   async function handleLogout() {
-    await logout();
-    navigate('/');
+    await logout(() => navigate('/', { replace: true }));
   }
 
   return (

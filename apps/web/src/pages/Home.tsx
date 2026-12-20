@@ -46,17 +46,13 @@ export function Home() {
 
   return (
     <main className="mx-auto flex min-h-[calc(100vh-5.5rem)] w-full max-w-6xl flex-col items-start gap-8 px-4 py-6 sm:px-8 lg:flex-row lg:items-center lg:justify-between">
-      <div className="w-full lg:w-auto">
-        <UploadCard
-          onComplete={() => {
-            void queryClient.invalidateQueries({ queryKey: ['transfers'] });
-          }}
-        />
+      <div className="w-full shrink-0 lg:w-[340px]">
+        <UploadCard />
       </div>
 
       <section
         aria-label="Active transfers"
-        className="w-full flex-1 rounded-3xl bg-white p-6 text-slate-900 shadow-2xl"
+        className="w-full min-w-0 flex-1 rounded-3xl bg-white p-6 text-slate-900 shadow-2xl"
       >
         <h1 className="text-xl font-bold">Active transfers</h1>
 
@@ -72,7 +68,7 @@ export function Home() {
 
         {!transfersQuery.isLoading && !transfersQuery.isError && activeTransfers.length === 0 && (
           <p className="mt-4 text-sm text-slate-500">
-            No active transfers yet. Add files on the left to create one.
+            No active transfers yet. Add files to create one.
           </p>
         )}
 

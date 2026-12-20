@@ -6,21 +6,17 @@ import {
   EXPIRY_MAX,
   EXPIRY_MIN,
   MAX_FILE_BYTES,
-  type Transfer,
   type User,
 } from '@shareit/shared';
 import { api, ApiError } from '../lib/api.ts';
 import { useUser } from '../lib/auth.tsx';
 import { formatBytes } from '../lib/format.ts';
-import { usePendingUpload } from '../lib/pendingUpload.tsx';
-import { sendFiles, type SendProgress } from '../lib/transfer.ts';
+import { usePendingUpload, type ExpiryUnit } from '../lib/pendingUpload.tsx';
+import { type SendProgress } from '../lib/transfer.ts';
 import { Button } from './Button.tsx';
 import { Card } from './Card.tsx';
 import { Input } from './Input.tsx';
 import { ProgressRing } from './ProgressRing.tsx';
-
-type ExpiryUnit = 'minutes' | 'hours' | 'days';
-type CardStep = 'form' | 'auth' | 'uploading' | 'done';
 
 const EXPIRY_LABELS: Record<number, string> = {
   600: '10 minutes',
@@ -50,40 +46,36 @@ function describeExpiry(seconds: number): string {
 
 export function UploadCard({
   onTransferStarted,
-  onComplete,
 }: {
   onTransferStarted?: (
     files: File[],
     options: { expirySeconds: number; maxDownloads: number; passkey?: string },
   ) => void;
-  onComplete?: () => void;
 }) {
   const { user, setUser } = useUser();
-  const { files, setFiles, clearFiles } = usePendingUpload();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const {
+    files,
+    setFiles,
+    options,
+    setOptions,
+    phase,
+    progress,
+    doneResult,
+    error,
+    setError,
+    startUpload,
+    cancelUpload,
+    resetUpload,
+  } = usePendingUpload();
 
-  const [step, setStep] = useState<CardStep>('form');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [showOptions, setShowOptions] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-
-  const [expiryMode, setExpiryMode] = useState<'preset' | 'custom'>('preset');
-  const [expiryPreset, setExpiryPreset] = useState(86400);
-  const [customExpiryRaw, setCustomExpiryRaw] = useState('60');
-  const [customExpiryUnit, setCustomExpiryUnit] = useState<ExpiryUnit>('minutes');
-
-  const [downloadsMode, setDownloadsMode] = useState<'preset' | 'custom'>('preset');
-  const [downloadsPreset, setDownloadsPreset] = useState(10);
-  const [customDownloadsRaw, setCustomDownloadsRaw] = useState('5');
-
-  const [passkey, setPasskey] = useState('');
-  const [error, setError] = useState<string | null>(null);
-
-  const [progress, setProgress] = useState<SendProgress>({ phase: 'packing', percent: 0 });
-  const [doneResult, setDoneResult] = useState<{ link: string; transfer: Transfer } | null>(null);
   const [copied, setCopied] = useState(false);
 
   // Inline auth state when logged out
+  const [showAuth, setShowAuth] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
@@ -113,7 +105,7 @@ export function UploadCard({
       depth = 0;
       setIsDragging(false);
       const dropped = Array.from(e.dataTransfer?.files ?? []);
-      if (dropped.length > 0 && step === 'form') {
+      if (dropped.length > 0 && phase === 'form' && !showAuth) {
         setFiles([...files, ...dropped]);
         setError(null);
       }
@@ -129,16 +121,16 @@ export function UploadCard({
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [files, setFiles, step]);
+  }, [files, setFiles, setError, phase, showAuth]);
 
   // Compute & validate options
-  let expirySeconds: number | null = expiryPreset;
+  let expirySeconds: number | null = options.expiryPreset;
   let expiryError: string | null = null;
-  if (expiryMode === 'custom') {
-    const val = Number(customExpiryRaw);
-    const computed = val * UNIT_MULTIPLIER[customExpiryUnit];
+  if (options.expiryMode === 'custom') {
+    const val = Number(options.customExpiryRaw);
+    const computed = val * UNIT_MULTIPLIER[options.customExpiryUnit];
     if (
-      customExpiryRaw.trim() === '' ||
+      options.customExpiryRaw.trim() === '' ||
       !Number.isFinite(val) ||
       !Number.isInteger(computed) ||
       computed < EXPIRY_MIN ||
@@ -151,12 +143,12 @@ export function UploadCard({
     }
   }
 
-  let maxDownloads: number | null = downloadsPreset;
+  let maxDownloads: number | null = options.downloadsPreset;
   let downloadsError: string | null = null;
-  if (downloadsMode === 'custom') {
-    const val = Number(customDownloadsRaw);
+  if (options.downloadsMode === 'custom') {
+    const val = Number(options.customDownloadsRaw);
     if (
-      customDownloadsRaw.trim() === '' ||
+      options.customDownloadsRaw.trim() === '' ||
       !Number.isFinite(val) ||
       !Number.isInteger(val) ||
       val < DOWNLOADS_MIN ||
@@ -171,7 +163,8 @@ export function UploadCard({
 
   const totalSize = files.reduce((sum, f) => sum + f.size, 0);
   const sizeError = totalSize > MAX_FILE_BYTES ? 'Total size must be 100 MB or less.' : null;
-  const passkeyError = passkey.length > 128 ? 'Passkey must be 128 characters or less.' : null;
+  const passkeyError =
+    options.passkey.length > 128 ? 'Passkey must be 128 characters or less.' : null;
 
   const canTransfer =
     files.length > 0 &&
@@ -182,56 +175,26 @@ export function UploadCard({
 
   const summaryText = `${expirySeconds ? describeExpiry(expirySeconds) : 'Custom time'} · ${
     maxDownloads ? `${maxDownloads} download${maxDownloads === 1 ? '' : 's'}` : 'Custom limit'
-  }${passkey ? ' · Passkey' : ''}`;
+  }${options.passkey ? ' · Passkey' : ''}`;
 
-  async function startUpload(activeUserId: string) {
+  function launchUpload(activeUserId: string) {
     if (expirySeconds === null || maxDownloads === null || files.length === 0) return;
-
     const opts = {
       expirySeconds,
       maxDownloads,
-      ...(passkey ? { passkey } : {}),
+      ...(options.passkey ? { passkey: options.passkey } : {}),
     };
     onTransferStarted?.(files, opts);
-
-    setError(null);
-    setStep('uploading');
-    setProgress({ phase: 'packing', percent: 0, loadedBytes: 0, totalBytes: totalSize });
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      const res = await sendFiles(
-        files,
-        opts,
-        (p) => setProgress(p),
-        controller.signal,
-        activeUserId,
-      );
-      setDoneResult(res);
-      setStep('done');
-      clearFiles();
-      onComplete?.();
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setError('Upload cancelled.');
-      } else {
-        setError(err instanceof Error ? err.message : 'Upload failed.');
-      }
-      setStep('form');
-    } finally {
-      abortRef.current = null;
-    }
+    void startUpload(activeUserId, opts);
   }
 
   function handleTransferClick() {
     if (!canTransfer) return;
     if (!user) {
-      setStep('auth');
+      setShowAuth(true);
       return;
     }
-    void startUpload(user.id);
+    launchUpload(user.id);
   }
 
   async function handleInlineAuth(e: FormEvent) {
@@ -249,8 +212,9 @@ export function UploadCard({
         method: 'POST',
         body: JSON.stringify({ email: authEmail, password: authPassword }),
       });
+      setShowAuth(false);
+      launchUpload(loggedIn.id);
       await setUser(loggedIn);
-      await startUpload(loggedIn.id);
     } catch (err) {
       setAuthError(err instanceof ApiError ? err.message : 'Authentication failed.');
     } finally {
@@ -269,20 +233,14 @@ export function UploadCard({
     }
   }
 
-  function handleReset() {
-    setDoneResult(null);
-    setPasskey('');
-    setError(null);
-    clearFiles();
-    setStep('form');
-  }
-
   const phaseLabel: Record<SendProgress['phase'], string> = {
     packing: 'Preparing files…',
     encrypting: 'Encrypting in your browser…',
     uploading: 'Uploading…',
     finishing: 'Finishing…',
   };
+
+  const activeStep = phase === 'form' && showAuth ? 'auth' : phase;
 
   return (
     <>
@@ -296,7 +254,7 @@ export function UploadCard({
       )}
 
       <Card>
-        {step === 'form' && (
+        {activeStep === 'form' && (
           <div className="space-y-4">
             <input
               ref={fileInputRef}
@@ -361,16 +319,16 @@ export function UploadCard({
                 type="button"
                 aria-expanded={showOptions}
                 onClick={() => setShowOptions((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-accent"
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-accent"
               >
-                <span className="flex items-center gap-2">
+                <span className="flex shrink-0 items-center gap-2">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
                   <span>Options</span>
                 </span>
-                <span className="flex items-center gap-1 text-slate-500">
-                  <span className="truncate max-w-[165px]">{summaryText}</span>
+                <span className="flex min-w-0 items-center gap-1 text-slate-500">
+                  <span className="truncate">{summaryText}</span>
                   <ChevronDown
-                    className={`h-3.5 w-3.5 transition ${showOptions ? 'rotate-180' : ''}`}
+                    className={`h-3.5 w-3.5 shrink-0 transition ${showOptions ? 'rotate-180' : ''}`}
                     aria-hidden="true"
                   />
                 </span>
@@ -389,12 +347,15 @@ export function UploadCard({
                         <button
                           key={preset.value}
                           type="button"
-                          onClick={() => {
-                            setExpiryMode('preset');
-                            setExpiryPreset(preset.value);
-                          }}
+                          onClick={() =>
+                            setOptions((o) => ({
+                              ...o,
+                              expiryMode: 'preset',
+                              expiryPreset: preset.value,
+                            }))
+                          }
                           className={`cursor-pointer rounded-lg px-2 py-1.5 font-medium transition ${
-                            expiryMode === 'preset' && expiryPreset === preset.value
+                            options.expiryMode === 'preset' && options.expiryPreset === preset.value
                               ? 'bg-accent text-white'
                               : 'bg-white text-slate-700 hover:bg-slate-100'
                           }`}
@@ -404,9 +365,9 @@ export function UploadCard({
                       ))}
                       <button
                         type="button"
-                        onClick={() => setExpiryMode('custom')}
+                        onClick={() => setOptions((o) => ({ ...o, expiryMode: 'custom' }))}
                         className={`cursor-pointer rounded-lg px-2 py-1.5 font-medium transition ${
-                          expiryMode === 'custom'
+                          options.expiryMode === 'custom'
                             ? 'bg-accent text-white'
                             : 'bg-white text-slate-700 hover:bg-slate-100'
                         }`}
@@ -414,21 +375,28 @@ export function UploadCard({
                         Custom
                       </button>
                     </div>
-                    {expiryMode === 'custom' && (
+                    {options.expiryMode === 'custom' && (
                       <div className="mt-2 flex gap-1.5">
                         <input
                           id="custom-expiry-value"
                           type="number"
                           aria-label="Custom expiry value"
-                          value={customExpiryRaw}
-                          onChange={(e) => setCustomExpiryRaw(e.target.value)}
+                          value={options.customExpiryRaw}
+                          onChange={(e) =>
+                            setOptions((o) => ({ ...o, customExpiryRaw: e.target.value }))
+                          }
                           className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
                         />
                         <select
                           id="custom-expiry-unit"
                           aria-label="Custom expiry unit"
-                          value={customExpiryUnit}
-                          onChange={(e) => setCustomExpiryUnit(e.target.value as ExpiryUnit)}
+                          value={options.customExpiryUnit}
+                          onChange={(e) =>
+                            setOptions((o) => ({
+                              ...o,
+                              customExpiryUnit: e.target.value as ExpiryUnit,
+                            }))
+                          }
                           className="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
                         >
                           <option value="minutes">minutes</option>
@@ -451,12 +419,15 @@ export function UploadCard({
                         <button
                           key={cap}
                           type="button"
-                          onClick={() => {
-                            setDownloadsMode('preset');
-                            setDownloadsPreset(cap);
-                          }}
+                          onClick={() =>
+                            setOptions((o) => ({
+                              ...o,
+                              downloadsMode: 'preset',
+                              downloadsPreset: cap,
+                            }))
+                          }
                           className={`cursor-pointer rounded-lg px-2 py-1.5 font-medium transition ${
-                            downloadsMode === 'preset' && downloadsPreset === cap
+                            options.downloadsMode === 'preset' && options.downloadsPreset === cap
                               ? 'bg-accent text-white'
                               : 'bg-white text-slate-700 hover:bg-slate-100'
                           }`}
@@ -466,9 +437,9 @@ export function UploadCard({
                       ))}
                       <button
                         type="button"
-                        onClick={() => setDownloadsMode('custom')}
+                        onClick={() => setOptions((o) => ({ ...o, downloadsMode: 'custom' }))}
                         className={`cursor-pointer rounded-lg px-2 py-1.5 font-medium transition ${
-                          downloadsMode === 'custom'
+                          options.downloadsMode === 'custom'
                             ? 'bg-accent text-white'
                             : 'bg-white text-slate-700 hover:bg-slate-100'
                         }`}
@@ -476,13 +447,15 @@ export function UploadCard({
                         Custom
                       </button>
                     </div>
-                    {downloadsMode === 'custom' && (
+                    {options.downloadsMode === 'custom' && (
                       <input
                         id="custom-downloads-value"
                         type="number"
                         aria-label="Custom download limit"
-                        value={customDownloadsRaw}
-                        onChange={(e) => setCustomDownloadsRaw(e.target.value)}
+                        value={options.customDownloadsRaw}
+                        onChange={(e) =>
+                          setOptions((o) => ({ ...o, customDownloadsRaw: e.target.value }))
+                        }
                         className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
                       />
                     )}
@@ -500,8 +473,8 @@ export function UploadCard({
                     <input
                       id="upload-passkey"
                       type="password"
-                      value={passkey}
-                      onChange={(e) => setPasskey(e.target.value)}
+                      value={options.passkey}
+                      onChange={(e) => setOptions((o) => ({ ...o, passkey: e.target.value }))}
                       placeholder="Leave empty for none"
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
                     />
@@ -527,7 +500,7 @@ export function UploadCard({
           </div>
         )}
 
-        {step === 'auth' && (
+        {activeStep === 'auth' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-slate-900">
@@ -535,7 +508,7 @@ export function UploadCard({
               </h2>
               <button
                 type="button"
-                onClick={() => setStep('form')}
+                onClick={() => setShowAuth(false)}
                 className="cursor-pointer text-xs font-medium text-slate-500 hover:text-slate-800"
               >
                 Back
@@ -593,7 +566,7 @@ export function UploadCard({
           </div>
         )}
 
-        {step === 'uploading' && (
+        {activeStep === 'uploading' && (
           <div className="space-y-4 py-2 text-center">
             <ProgressRing percent={progress.percent} />
             <div>
@@ -603,17 +576,13 @@ export function UploadCard({
                 {formatBytes(progress.totalBytes ?? totalSize)}
               </p>
             </div>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => abortRef.current?.abort()}
-            >
+            <Button type="button" variant="secondary" onClick={cancelUpload}>
               Cancel
             </Button>
           </div>
         )}
 
-        {step === 'done' && doneResult && (
+        {activeStep === 'done' && doneResult && (
           <div className="space-y-4 text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
               <Check className="h-6 w-6" aria-hidden="true" />
@@ -645,7 +614,7 @@ export function UploadCard({
               Anyone with this full link can open the file. Send the passkey separately.
             </p>
 
-            <Button type="button" variant="ghost" onClick={handleReset}>
+            <Button type="button" variant="ghost" onClick={resetUpload}>
               Send another
             </Button>
           </div>

@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { encryptMeta, exportKey, generateKey } from '../lib/crypto.ts';
+import { encrypt, encryptMeta, exportKey, generateKey } from '../lib/crypto.ts';
 import { Vault } from './Vault.tsx';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -232,5 +232,196 @@ describe('Vault page', () => {
     });
 
     expect(container.textContent).toContain('This file is no longer available.');
+  });
+
+  it('recovers when full #key is pasted in the same tab (hashchange)', async () => {
+    const key = await generateKey();
+    const keyStr = await exportKey(key);
+    const encryptedMeta = await encryptMeta(key, {
+      name: 'pasted.txt',
+      size: 50,
+      type: 'text/plain',
+      fileCount: 1,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL) => {
+        const s = String(url);
+        if (s.endsWith('/api/vault/tok-hash')) {
+          return new Response(JSON.stringify({ requiresPasskey: false }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (s.endsWith('/api/vault/tok-hash/unlock')) {
+          return new Response(
+            JSON.stringify({
+              accessToken: 'acc-hash',
+              transferId: 't-hash',
+              encryptedMeta,
+              sizeBytes: 50,
+              downloadsLeft: 2,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    window.location.hash = '';
+    const { container, root } = renderVault('tok-hash');
+    activeRoot = root;
+    activeContainer = container;
+    await flush();
+
+    expect(container.textContent).toContain(
+      'This link is incomplete. Ask the sender for the full link.',
+    );
+
+    window.location.hash = `#${keyStr}`;
+    act(() => {
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    await flush();
+
+    expect(container.textContent).toContain('pasted.txt');
+  });
+
+  it('shows server message with Try again for 429 and 500, and connection message when offline', async () => {
+    const key = await generateKey();
+    window.location.hash = `#${await exportKey(key)}`;
+
+    // 429
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ error: { code: 'rate_limited', message: 'Too many requests.' } }),
+          { status: 429, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+    let rendered = renderVault('tok-429');
+    activeRoot = rendered.root;
+    activeContainer = rendered.container;
+    await flush();
+    expect(rendered.container.textContent).toContain('Too many requests.');
+    expect(rendered.container.textContent).toContain('Try again');
+    act(() => rendered.root.unmount());
+    rendered.container.remove();
+
+    // 500
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ error: { code: 'internal_error', message: 'Something went wrong.' } }),
+          { status: 500, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+    rendered = renderVault('tok-500');
+    activeRoot = rendered.root;
+    activeContainer = rendered.container;
+    await flush();
+    expect(rendered.container.textContent).toContain('Something went wrong.');
+    expect(rendered.container.textContent).toContain('Try again');
+    act(() => rendered.root.unmount());
+    rendered.container.remove();
+
+    // Network failure
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }));
+    rendered = renderVault('tok-offline');
+    activeRoot = rendered.root;
+    activeContainer = rendered.container;
+    await flush();
+    expect(rendered.container.textContent).toContain(
+      'Could not reach ShareIt. Check your connection.',
+    );
+    expect(rendered.container.textContent).toContain('Try again');
+  });
+
+  it('shows "No downloads left." after the last download', async () => {
+    const key = await generateKey();
+    window.location.hash = `#${await exportKey(key)}`;
+    const encryptedMeta = await encryptMeta(key, {
+      name: 'last.txt',
+      size: 4,
+      type: 'text/plain',
+      fileCount: 1,
+    });
+    const cipherBytes = await encrypt(key, new TextEncoder().encode('test').buffer);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL) => {
+        const s = String(url);
+        if (s.endsWith('/api/vault/tok-last')) {
+          return new Response(JSON.stringify({ requiresPasskey: false }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (s.endsWith('/api/vault/tok-last/unlock')) {
+          return new Response(
+            JSON.stringify({
+              accessToken: 'acc-last',
+              transferId: 't-last',
+              encryptedMeta,
+              sizeBytes: cipherBytes.byteLength,
+              downloadsLeft: 1,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (s.endsWith('/api/vault/tok-last/download')) {
+          return new Response(
+            JSON.stringify({ url: '/api/blobs/blob-last', downloadsLeft: 0 }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    class MockDownloadXHR {
+      status = 200;
+      response: ArrayBuffer | null = cipherBytes;
+      responseType = '';
+      onprogress: ((ev: ProgressEvent) => void) | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      open() {}
+      send() {
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', MockDownloadXHR);
+    vi.stubGlobal('URL', {
+      createObjectURL: () => 'blob:mock',
+      revokeObjectURL: () => {},
+    });
+
+    const { container, root } = renderVault('tok-last');
+    activeRoot = root;
+    activeContainer = container;
+    await flush();
+
+    const dlBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Download'),
+    )!;
+    await act(async () => {
+      dlBtn.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(container.textContent).toContain('No downloads left.');
+    expect(container.textContent).not.toContain('This uses 1 of 0 remaining downloads.');
   });
 });

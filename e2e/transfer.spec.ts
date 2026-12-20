@@ -100,3 +100,96 @@ test('full encrypted transfer flow with passkey, limit 1, history, and analytics
     expect(req.postData).not.toContain(hashKey);
   }
 });
+
+test('logged-out visitor adds file, sets limit 1 + passkey, signs up in card, and gets working passkey link', async ({
+  page,
+  browser,
+}) => {
+  await page.goto('/');
+  await page.getByLabel('Choose files').setInputFiles([
+    { name: 'guest-doc.txt', mimeType: 'text/plain', buffer: Buffer.from('guest-secret') },
+  ]);
+
+  await page.getByRole('button', { name: /Options/i }).click();
+  await page.getByRole('button', { name: '1', exact: true }).click();
+  await page.getByLabel('Passkey (optional)').fill('guest-pass-99');
+
+  await page.getByRole('button', { name: 'Transfer' }).click();
+
+  // Switch to Sign up inside the card
+  await page.getByRole('button', { name: /Sign up/i }).click();
+  await page.getByLabel('Email').fill(`e2e-guest-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct-horse-battery');
+  await page.getByRole('button', { name: /Sign up & Transfer/i }).click();
+
+  await expect(page.getByText('Your link is ready')).toBeVisible({ timeout: 20_000 });
+  const shareLink = await page.getByLabel('Share link').inputValue();
+
+  const ctx2 = await browser.newContext();
+  const p2 = await ctx2.newPage();
+  await p2.goto(shareLink);
+  await expect(p2.getByText('Passkey required')).toBeVisible();
+  await ctx2.close();
+});
+
+test('navigating to History during an upload and returning keeps progress and finishes with 1 transfer', async ({
+  page,
+}) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`e2e-nav-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct-horse-battery');
+  await page.getByRole('button', { name: 'Sign up' }).click();
+  await expect(page).toHaveURL(/\/home$/);
+
+  let releasePut!: () => void;
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve;
+  });
+
+  await page.route('**/api/blobs/*', async (route) => {
+    if (route.request().method() === 'PUT') {
+      await putGate;
+    }
+    await route.continue();
+  });
+
+  await page.getByLabel('Choose files').setInputFiles([
+    { name: 'inflight.txt', mimeType: 'text/plain', buffer: Buffer.from('inflight-data') },
+  ]);
+  await page.getByRole('button', { name: 'Transfer' }).click();
+  await expect(page.getByText('Uploading…')).toBeVisible({ timeout: 10_000 });
+
+  // Navigate to History while PUT is held, then return to Send (/home)
+  await page.getByRole('link', { name: 'History' }).click();
+  await expect(page).toHaveURL(/\/history$/);
+
+  await page.getByRole('link', { name: 'Send' }).click();
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.getByText('Uploading…')).toBeVisible();
+
+  // Release PUT and verify link appears with exactly 1 active transfer
+  releasePut();
+  await expect(page.getByText('Your link is ready')).toBeVisible({ timeout: 20_000 });
+
+  const items = page.locator('section[aria-label="Active transfers"] li');
+  await expect(items).toHaveCount(1);
+});
+
+test('logging out after an upload clears link and files from the card', async ({ page }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`e2e-logout-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct-horse-battery');
+  await page.getByRole('button', { name: 'Sign up' }).click();
+  await expect(page).toHaveURL(/\/home$/);
+
+  await page.getByLabel('Choose files').setInputFiles([
+    { name: 'secret-clear.txt', mimeType: 'text/plain', buffer: Buffer.from('secret') },
+  ]);
+  await page.getByRole('button', { name: 'Transfer' }).click();
+  await expect(page.getByText('Your link is ready')).toBeVisible({ timeout: 20_000 });
+
+  await page.getByRole('button', { name: 'Log out' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByText('Your link is ready')).toHaveCount(0);
+  await expect(page.getByText('secret-clear.txt')).toHaveCount(0);
+});

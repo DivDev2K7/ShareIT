@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import { AlertCircle, Check, Download, FileIcon, Lock } from 'lucide-react';
 import type { VaultInfo } from '@shareit/shared';
@@ -15,11 +15,14 @@ type VaultView =
   | { kind: 'loading' }
   | { kind: 'incomplete' }
   | { kind: 'unavailable' }
+  | { kind: 'error'; message: string }
   | { kind: 'passkey' }
   | { kind: 'ready'; info: VaultInfo; meta: FileMeta | null; metaError: boolean };
 
 export function Vault() {
   const { token = '' } = useParams();
+  const attemptRef = useRef(0);
+
   const [view, setView] = useState<VaultView>({ kind: 'loading' });
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
   const [passkey, setPasskey] = useState('');
@@ -32,63 +35,93 @@ export function Vault() {
   const [dlDone, setDlDone] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  async function unlockVault(key: CryptoKey, pk?: string) {
-    const info = await api<VaultInfo>(`/api/vault/${token}/unlock`, {
-      method: 'POST',
-      body: JSON.stringify(pk ? { passkey: pk } : {}),
-    });
+  const unlockVault = useCallback(
+    async (attemptId: number, key: CryptoKey, pk?: string) => {
+      const info = await api<VaultInfo>(`/api/vault/${token}/unlock`, {
+        method: 'POST',
+        body: JSON.stringify(pk ? { passkey: pk } : {}),
+      });
+      if (attemptRef.current !== attemptId) return;
 
-    let meta: FileMeta | null = null;
-    let metaError = false;
+      let meta: FileMeta | null = null;
+      let metaError = false;
+      try {
+        meta = await decryptMeta(key, info.encryptedMeta);
+      } catch {
+        metaError = true;
+      }
+      if (attemptRef.current !== attemptId) return;
+
+      setView({ kind: 'ready', info, meta, metaError });
+    },
+    [token],
+  );
+
+  const startLoad = useCallback(async () => {
+    const attemptId = ++attemptRef.current;
+    setView({ kind: 'loading' });
+    setCryptoKey(null);
+    setPasskey('');
+    setPasskeyError(null);
+    setUnlocking(false);
+    setDownloading(false);
+    setDlPercent(0);
+    setDlError(null);
+    setDlDone(false);
+
+    const hashText = window.location.hash.startsWith('#')
+      ? window.location.hash.slice(1)
+      : window.location.hash;
+
+    let key: CryptoKey;
     try {
-      meta = await decryptMeta(key, info.encryptedMeta);
+      key = await importKey(hashText);
     } catch {
-      metaError = true;
+      if (attemptRef.current === attemptId) {
+        setView({ kind: 'incomplete' });
+      }
+      return;
     }
+    if (attemptRef.current !== attemptId) return;
+    setCryptoKey(key);
 
-    setView({ kind: 'ready', info, meta, metaError });
-  }
+    try {
+      const status = await api<{ requiresPasskey: boolean }>(`/api/vault/${token}`);
+      if (attemptRef.current !== attemptId) return;
+
+      if (status.requiresPasskey) {
+        setView({ kind: 'passkey' });
+      } else {
+        await unlockVault(attemptId, key);
+      }
+    } catch (err) {
+      if (attemptRef.current !== attemptId) return;
+      if (err instanceof ApiError) {
+        if (err.status === 404) {
+          setView({ kind: 'unavailable' });
+        } else {
+          setView({ kind: 'error', message: err.message });
+        }
+      } else {
+        setView({
+          kind: 'error',
+          message: 'Could not reach ShareIt. Check your connection.',
+        });
+      }
+    }
+  }, [token, unlockVault]);
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function init() {
-      const hashText = window.location.hash.startsWith('#')
-        ? window.location.hash.slice(1)
-        : window.location.hash;
-
-      let key: CryptoKey;
-      try {
-        key = await importKey(hashText);
-      } catch {
-        if (!cancelled) setView({ kind: 'incomplete' });
-        return;
-      }
-      if (!cancelled) setCryptoKey(key);
-
-      try {
-        const status = await api<{ requiresPasskey: boolean }>(`/api/vault/${token}`);
-        if (cancelled) return;
-        if (status.requiresPasskey) {
-          setView({ kind: 'passkey' });
-        } else {
-          await unlockVault(key);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) {
-          setView({ kind: 'unavailable' });
-        } else {
-          setView({ kind: 'unavailable' });
-        }
-      }
-    }
-
-    void init();
-    return () => {
-      cancelled = true;
+    void startLoad();
+    const onHashChange = () => {
+      void startLoad();
     };
-  }, [token]);
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      attemptRef.current++;
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, [startLoad]);
 
   useEffect(() => {
     if (view.kind !== 'ready') return;
@@ -106,31 +139,43 @@ export function Vault() {
   async function handlePasskeySubmit(e: FormEvent) {
     e.preventDefault();
     if (!cryptoKey) return;
+    const attemptId = attemptRef.current;
     setPasskeyError(null);
     setUnlocking(true);
     try {
-      await unlockVault(cryptoKey, passkey);
+      await unlockVault(attemptId, cryptoKey, passkey);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setView({ kind: 'unavailable' });
+      if (attemptRef.current !== attemptId) return;
+      if (err instanceof ApiError) {
+        if (err.status === 404) {
+          setView({ kind: 'unavailable' });
+        } else {
+          setPasskeyError(err.message);
+        }
       } else {
-        setPasskeyError(err instanceof ApiError ? err.message : 'Invalid passkey.');
+        setPasskeyError('Could not reach ShareIt. Check your connection.');
       }
     } finally {
-      setUnlocking(false);
+      if (attemptRef.current === attemptId) {
+        setUnlocking(false);
+      }
     }
   }
 
   async function handleDownload() {
     if (view.kind !== 'ready' || !cryptoKey || downloading || view.metaError) return;
+    const attemptId = attemptRef.current;
     setDlError(null);
     setDlDone(false);
     setDownloading(true);
     setDlPercent(0);
     try {
       const { downloadsLeft } = await receiveFile(token, view.info, cryptoKey, (pct) => {
-        setDlPercent(pct);
+        if (attemptRef.current === attemptId) {
+          setDlPercent(pct);
+        }
       });
+      if (attemptRef.current !== attemptId) return;
       setDlDone(true);
       setView((prev) =>
         prev.kind === 'ready'
@@ -138,13 +183,20 @@ export function Vault() {
           : prev,
       );
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setView({ kind: 'unavailable' });
+      if (attemptRef.current !== attemptId) return;
+      if (err instanceof ApiError) {
+        if (err.status === 404) {
+          setView({ kind: 'unavailable' });
+        } else {
+          setDlError(err.message);
+        }
       } else {
-        setDlError(err instanceof Error ? err.message : 'Download failed.');
+        setDlError('Could not reach ShareIt. Check your connection.');
       }
     } finally {
-      setDownloading(false);
+      if (attemptRef.current === attemptId) {
+        setDownloading(false);
+      }
     }
   }
 
@@ -170,6 +222,19 @@ export function Vault() {
             <AlertCircle className="mx-auto h-10 w-10 text-slate-500" aria-hidden="true" />
             <h1 className="text-lg font-bold text-slate-900">Unavailable</h1>
             <p className="text-sm text-slate-600">This file is no longer available.</p>
+          </div>
+        )}
+
+        {view.kind === 'error' && (
+          <div className="space-y-4 py-4 text-center">
+            <AlertCircle className="mx-auto h-10 w-10 text-red-600" aria-hidden="true" />
+            <h1 className="text-lg font-bold text-slate-900">Something went wrong</h1>
+            <p role="alert" className="text-sm text-slate-600">
+              {view.message}
+            </p>
+            <Button type="button" onClick={() => void startLoad()}>
+              Try again
+            </Button>
           </div>
         )}
 
@@ -250,7 +315,9 @@ export function Vault() {
                 )}
 
                 <p className="text-center text-xs text-slate-600">
-                  This uses 1 of {view.info.downloadsLeft} remaining downloads.
+                  {view.info.downloadsLeft > 0
+                    ? `This uses 1 of ${view.info.downloadsLeft} remaining downloads.`
+                    : 'No downloads left.'}
                 </p>
 
                 <Button

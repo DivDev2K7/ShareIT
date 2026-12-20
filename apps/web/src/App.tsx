@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Background } from './components/Background.tsx';
 import { TopBar } from './components/TopBar.tsx';
-import { useUser } from './lib/auth.tsx';
+import { isLoggingOut, useUser } from './lib/auth.tsx';
 import { PendingUploadProvider } from './lib/pendingUpload.tsx';
 import { Analytics } from './pages/Analytics.tsx';
 import { History } from './pages/History.tsx';
@@ -28,19 +28,14 @@ function RequireAuth({ children }: { children: ReactNode }) {
   }
 
   if (!user) {
+    if (isLoggingOut()) {
+      return null;
+    }
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
 
   return <>{children}</>;
-}
-
-function PlaceholderPage({ title }: { title: string }) {
-  return (
-    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
-      <div className="rounded-3xl bg-white p-6 text-slate-900 shadow-2xl">{title}</div>
-    </main>
-  );
 }
 
 export function App() {
