@@ -1,7 +1,81 @@
+import type { ReactNode } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Background } from './components/Background.tsx';
+import { TopBar } from './components/TopBar.tsx';
+import { useUser } from './lib/auth.tsx';
+import { Landing } from './pages/Landing.tsx';
+import { Login } from './pages/Login.tsx';
+import { Signup } from './pages/Signup.tsx';
+
+const queryClient = new QueryClient();
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, isLoading } = useUser();
+  const location = useLocation();
+
+  if (isLoading) {
+    return (
+      <div className="mx-auto flex min-h-[50vh] max-w-6xl items-center px-4 text-white sm:px-8">
+        Loading…
+      </div>
+    );
+  }
+
+  if (!user) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?next=${next}`} replace />;
+  }
+
+  return <>{children}</>;
+}
+
+function PlaceholderPage({ title }: { title: string }) {
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
+      <div className="rounded-3xl bg-white p-6 text-slate-900 shadow-2xl">{title}</div>
+    </main>
+  );
+}
+
 export function App() {
   return (
-    <main>
-      <h1>ShareIt</h1>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <Background />
+        <TopBar />
+        <Routes>
+          <Route path="/" element={<Landing />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
+          <Route
+            path="/home"
+            element={
+              <RequireAuth>
+                <PlaceholderPage title="Home" />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/history"
+            element={
+              <RequireAuth>
+                <PlaceholderPage title="History" />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/analytics"
+            element={
+              <RequireAuth>
+                <PlaceholderPage title="Analytics" />
+              </RequireAuth>
+            }
+          />
+          <Route path="/vault/:token" element={<PlaceholderPage title="Vault" />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
