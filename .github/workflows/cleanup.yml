@@ -1,6 +1,7 @@
 name: Cleanup Worker
 
 on:
+  # GitHub turns this schedule off after 60 days without repository activity.
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
