@@ -80,16 +80,22 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
 const LOGIN_IP_WINDOW_SECONDS = 15 * 60;
 const LOGIN_IP_MAX = 100;
+const INCR_WITH_EXPIRE_LUA = `
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return c
+`;
 
   app.post(
     '/api/auth/login',
     {
       onRequest: async (req) => {
         const key = `ratelimit:login_ip:${req.ip}`;
-        const count = await app.redis.incr(key);
-        if (count === 1) {
-          await app.redis.expire(key, LOGIN_IP_WINDOW_SECONDS);
-        }
+        const count = Number(
+          await app.redis.eval(INCR_WITH_EXPIRE_LUA, 1, key, LOGIN_IP_WINDOW_SECONDS),
+        );
         if (count > LOGIN_IP_MAX) {
           throw new AppError(429, 'rate_limited', 'Too many requests. Please try again later.');
         }
