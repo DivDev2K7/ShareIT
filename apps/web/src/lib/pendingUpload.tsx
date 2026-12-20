@@ -74,13 +74,24 @@ export function PendingUploadProvider({ children }: { children: ReactNode }) {
     abortRef.current = controller;
 
     try {
-      const res = await sendFiles(files, opts, (p) => setProgress(p), controller.signal, userId);
-      if (controller.signal.aborted) return;
+      const res = await sendFiles(
+        files,
+        opts,
+        (p) => {
+          if (abortRef.current === controller) {
+            setProgress(p);
+          }
+        },
+        controller.signal,
+        userId,
+      );
+      if (abortRef.current !== controller) return;
       setDoneResult(res);
       setPhase('done');
       setFiles([]);
       await queryClient.invalidateQueries({ queryKey: ['transfers'] });
     } catch (err) {
+      if (abortRef.current !== controller) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
         setError('Upload cancelled.');
       } else {
@@ -99,8 +110,9 @@ export function PendingUploadProvider({ children }: { children: ReactNode }) {
   }
 
   function resetUpload() {
-    abortRef.current?.abort();
+    const prev = abortRef.current;
     abortRef.current = null;
+    prev?.abort();
     setFiles([]);
     setOptions(DEFAULT_OPTIONS);
     setDoneResult(null);

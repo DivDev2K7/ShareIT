@@ -136,6 +136,7 @@ export async function sendFiles(
       method: 'POST',
     });
 
+    throwIfAborted(signal);
     remember(userId, transfer.id, { name: meta.name, key: keyStr });
     onProgress({ phase: 'finishing', percent: 100 });
 

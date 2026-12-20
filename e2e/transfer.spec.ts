@@ -193,3 +193,89 @@ test('logging out after an upload clears link and files from the card', async ({
   await expect(page.getByText('Your link is ready')).toHaveCount(0);
   await expect(page.getByText('secret-clear.txt')).toHaveCount(0);
 });
+
+test('cancelling during Finishing returns to form, keeps files/options, and marks transfer deleted', async ({
+  page,
+}) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`e2e-fin-cancel-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct-horse-battery');
+  await page.getByRole('button', { name: 'Sign up' }).click();
+  await expect(page).toHaveURL(/\/home$/);
+
+  let releaseComplete!: () => void;
+  const completeGate = new Promise<void>((resolve) => {
+    releaseComplete = resolve;
+  });
+
+  await page.route('**/api/transfers/*/complete', async (route) => {
+    await completeGate;
+    await route.continue();
+  });
+
+  await page.getByLabel('Choose files').setInputFiles([
+    { name: 'finish-cancel.txt', mimeType: 'text/plain', buffer: Buffer.from('finish-data') },
+  ]);
+  await page.getByRole('button', { name: /Options/i }).click();
+  await page.getByLabel('Passkey (optional)').fill('keep-my-passkey');
+
+  await page.getByRole('button', { name: 'Transfer' }).click();
+  await expect(page.getByText('Finishing…')).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  releaseComplete();
+
+  await expect(page.getByText('Upload cancelled.')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('finish-cancel.txt')).toBeVisible();
+
+  await page.getByRole('link', { name: 'History' }).click();
+  await expect(page.getByText('finish-cancel.txt')).toBeVisible();
+  await expect(page.getByText('deleted')).toBeVisible();
+});
+
+test('logging out during an upload leaves landing card empty with no message and marks transfer deleted', async ({
+  page,
+}) => {
+  const email = `e2e-logout-mid-${Date.now()}@example.com`;
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill('correct-horse-battery');
+  await page.getByRole('button', { name: 'Sign up' }).click();
+  await expect(page).toHaveURL(/\/home$/);
+
+  let releasePut!: () => void;
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve;
+  });
+
+  await page.route('**/api/blobs/*', async (route) => {
+    if (route.request().method() === 'PUT') {
+      await putGate;
+    }
+    await route.continue();
+  });
+
+  await page.getByLabel('Choose files').setInputFiles([
+    { name: 'mid-logout.txt', mimeType: 'text/plain', buffer: Buffer.from('mid-logout-data') },
+  ]);
+  await page.getByRole('button', { name: 'Transfer' }).click();
+  await expect(page.getByText('Uploading…')).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole('button', { name: 'Log out' }).click();
+  releasePut();
+
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByText('Upload cancelled.')).toHaveCount(0);
+  await expect(page.getByText('mid-logout.txt')).toHaveCount(0);
+
+  // Log back in and verify the transfer was deleted
+  await page.goto('/login');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill('correct-horse-battery');
+  await page.getByRole('button', { name: 'Log in' }).click();
+  await expect(page).toHaveURL(/\/home$/);
+
+  await page.getByRole('link', { name: 'History' }).click();
+  await expect(page.getByText('Encrypted file')).toBeVisible();
+  await expect(page.getByText('deleted')).toBeVisible();
+});

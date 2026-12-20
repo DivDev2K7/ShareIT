@@ -12,12 +12,17 @@ export function BarChart({ title, data }: { title: string; data: BarDatum[] }) {
   const slotWidth = width / count;
   const barWidth = Math.max(4, Math.min(28, slotWidth * 0.6));
 
-  const step = count <= 7 ? 1 : Math.ceil(count / 5);
   const tickIndices = new Set<number>();
-  for (let i = 0; i < count; i += step) {
-    tickIndices.add(i);
+  if (count <= 7) {
+    for (let i = 0; i < count; i++) {
+      tickIndices.add(i);
+    }
+  } else {
+    const steps = 4;
+    for (let s = 0; s <= steps; s++) {
+      tickIndices.add(Math.round((s * (count - 1)) / steps));
+    }
   }
-  tickIndices.add(count - 1);
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -51,14 +56,22 @@ export function BarChart({ title, data }: { title: string; data: BarDatum[] }) {
         })}
       </svg>
 
-      <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
-        {data.map((d, i) =>
-          tickIndices.has(i) ? (
-            <span key={d.label} className="whitespace-nowrap">
+      <div className="relative mt-2 h-4 w-full text-xs text-slate-600">
+        {data.map((d, i) => {
+          if (!tickIndices.has(i)) return null;
+          const style =
+            i === 0
+              ? { left: '0%' }
+              : i === count - 1
+                ? { right: '0%' }
+                : { left: `${((i + 0.5) / count) * 100}%`, transform: 'translateX(-50%)' };
+
+          return (
+            <span key={d.label} style={style} className="absolute top-0 whitespace-nowrap">
               {d.label.slice(5)}
             </span>
-          ) : null,
-        )}
+          );
+        })}
       </div>
 
       <table className="sr-only">
