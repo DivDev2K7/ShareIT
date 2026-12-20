@@ -13,5 +13,8 @@
     "db:generate": "npm --workspace=@shareit/api run db:generate",
     "db:migrate": "npm --workspace=@shareit/api run db:migrate",
     "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }
