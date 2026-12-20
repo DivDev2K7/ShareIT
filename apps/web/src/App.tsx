@@ -5,6 +5,8 @@ import { Background } from './components/Background.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { useUser } from './lib/auth.tsx';
 import { PendingUploadProvider } from './lib/pendingUpload.tsx';
+import { Analytics } from './pages/Analytics.tsx';
+import { History } from './pages/History.tsx';
 import { Home } from './pages/Home.tsx';
 import { Landing } from './pages/Landing.tsx';
 import { Login } from './pages/Login.tsx';
@@ -64,7 +66,7 @@ export function App() {
             path="/history"
             element={
               <RequireAuth>
-                <PlaceholderPage title="History" />
+                <History />
               </RequireAuth>
             }
           />
@@ -72,7 +74,7 @@ export function App() {
             path="/analytics"
             element={
               <RequireAuth>
-                <PlaceholderPage title="Analytics" />
+                <Analytics />
               </RequireAuth>
             }
           />
