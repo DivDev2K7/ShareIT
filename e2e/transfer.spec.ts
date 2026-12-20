@@ -146,11 +146,11 @@ test('navigating to History during an upload and returning keeps progress and fi
     releasePut = resolve;
   });
 
-  await page.route('**/api/blobs/*', async (route) => {
+  await page.route('**/*', async (route) => {
     if (route.request().method() === 'PUT') {
       await putGate;
     }
-    await route.continue();
+    await route.fallback();
   });
 
   await page.getByLabel('Choose files').setInputFiles([
@@ -248,11 +248,11 @@ test('logging out during an upload leaves landing card empty with no message and
     releasePut = resolve;
   });
 
-  await page.route('**/api/blobs/*', async (route) => {
+  await page.route('**/*', async (route) => {
     if (route.request().method() === 'PUT') {
       await putGate;
     }
-    await route.continue();
+    await route.fallback();
   });
 
   await page.getByLabel('Choose files').setInputFiles([

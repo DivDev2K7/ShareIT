@@ -278,44 +278,6 @@ def test_late_upload_after_delete_is_cleaned_once_row_is_one_hour_old(conn, tmp_
         assert cur.fetchone()[0] is not None
 
 
-def test_s3_storage_deletes_uuid_and_refuses_non_uuid():
-    calls = []
-
-    class StubS3Client:
-        def delete_object(self, **kwargs):
-            calls.append(kwargs)
-
-    storage = S3Storage("my-bucket", "https://fly.storage.tigris.dev", client=StubS3Client())
-
-    with pytest.raises(ValueError):
-        storage.delete("../bad-key")
-    assert calls == []
-
-    valid_key = str(uuid.uuid4())
-    storage.delete(valid_key)
-    assert calls == [{"Bucket": "my-bucket", "Key": valid_key}]
-
-
-def test_worker_once_cli_exit_codes(conn, tmp_path: Path):
-    env_ok = {
-        **os.environ,
-        "DATABASE_URL": DATABASE_URL,
-        "STORAGE_DRIVER": "local",
-        "LOCAL_STORAGE_DIR": str(tmp_path),
-    }
-    res_ok = subprocess.run([sys.executable, "worker.py", "--once"], env=env_ok, capture_output=True)
-    assert res_ok.returncode == 0
-
-    env_bad = {
-        **os.environ,
-        "DATABASE_URL": "postgresql://shareit:shareit@127.0.0.1:59999/nope",
-        "STORAGE_DRIVER": "local",
-        "LOCAL_STORAGE_DIR": str(tmp_path),
-    }
-    res_bad = subprocess.run([sys.executable, "worker.py", "--once"], env=env_bad, capture_output=True)
-    assert res_bad.returncode != 0
-
-
 def test_newer_expired_transfer_marks_deleted_with_null_object_deleted_at_until_one_hour_old(
     conn, tmp_path: Path
 ):
@@ -396,3 +358,46 @@ def test_worker_once_cli_exit_codes(conn, tmp_path: Path):
     }
     res_bad = subprocess.run([sys.executable, "worker.py", "--once"], env=env_bad, capture_output=True)
     assert res_bad.returncode != 0
+
+
+def test_worker_once_exits_nonzero_when_one_delete_fails_and_cleans_others(conn, tmp_path: Path):
+    now = datetime.now(timezone.utc)
+    user_id = insert_user(conn, "once-fail@example.com")
+
+    # Row 1 has a valid UUID file that will be deleted
+    id_ok, key_ok = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        created_at=now - timedelta(hours=2),
+        expires_at=now - timedelta(minutes=10),
+    )
+    (tmp_path / key_ok).write_bytes(b"clean-me")
+
+    # Row 2 has a non-UUID storage_key so LocalStorage.delete raises ValueError
+    id_bad = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO transfers (
+                id, user_id, share_token, storage_key, encrypted_meta,
+                size_bytes, expiry_seconds, max_downloads, downloads_left,
+                status, created_at, expires_at
+            ) VALUES (
+                %s, %s, %s, 'not-a-uuid', 'meta', 64, 3600, 3, 3,
+                'active', %s, %s
+            )
+            """,
+            (id_bad, user_id, f"tok-{id_bad}", now - timedelta(hours=2), now - timedelta(minutes=10)),
+        )
+    conn.commit()
+
+    env = {
+        **os.environ,
+        "DATABASE_URL": DATABASE_URL,
+        "STORAGE_DRIVER": "local",
+        "LOCAL_STORAGE_DIR": str(tmp_path),
+    }
+    res = subprocess.run([sys.executable, "worker.py", "--once"], env=env, capture_output=True)
+    assert res.returncode != 0
+    assert not (tmp_path / key_ok).exists()

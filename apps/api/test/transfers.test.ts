@@ -489,4 +489,52 @@ describe('Task 4: transfers create, complete, list, delete', () => {
       await cappedApp.close();
     }
   });
+
+  it('enforces 1,000,000,000 byte per-user cap (409 user_storage_full) even across cancelled/deleted transfers, without blocking other users', async () => {
+    const cookieA = await signupUser(app, 'heavyA@example.com');
+    const cookieB = await signupUser(app, 'lightB@example.com');
+
+    const chunk = 100_000_000; // 100 MB (under MAX_FILE_BYTES)
+    // Create and cancel 10 transfers of 100,000,000 bytes = 1,000,000,000 bytes
+    for (let i = 0; i < 10; i++) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/transfers',
+        headers: { cookie: cookieA },
+        payload: { sizeBytes: chunk, encryptedMeta: `c-${i}`, expirySeconds: 600, maxDownloads: 1 },
+      });
+      expect(res.statusCode).toBe(201);
+      const id = res.json().id as string;
+      const del = await app.inject({
+        method: 'DELETE',
+        url: `/api/transfers/${id}`,
+        headers: { cookie: cookieA },
+      });
+      expect(del.statusCode).toBe(204);
+    }
+
+    // 1 byte more for user A -> 409 user_storage_full
+    const overRes = await app.inject({
+      method: 'POST',
+      url: '/api/transfers',
+      headers: { cookie: cookieA },
+      payload: { sizeBytes: 1, encryptedMeta: 'over', expirySeconds: 600, maxDownloads: 1 },
+    });
+    expect(overRes.statusCode).toBe(409);
+    expect(overRes.json()).toEqual({
+      error: {
+        code: 'user_storage_full',
+        message: 'You have used your 1 GB of space. Deleted files can take up to 2 hours to free it.',
+      },
+    });
+
+    // User B can still create a transfer
+    const bRes = await app.inject({
+      method: 'POST',
+      url: '/api/transfers',
+      headers: { cookie: cookieB },
+      payload: { sizeBytes: chunk, encryptedMeta: 'b-ok', expirySeconds: 600, maxDownloads: 1 },
+    });
+    expect(bRes.statusCode).toBe(201);
+  });
 });

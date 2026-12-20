@@ -19,6 +19,7 @@ import { AppError } from '../app.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_LIVE_TRANSFERS = 20;
+const MAX_USER_STORED_BYTES = 1_000_000_000;
 const PAGE_SIZE = 20;
 
 const createTransferSchema = z.object({
@@ -125,6 +126,19 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await tx.execute(sql`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`);
+
+      const [userStoredRow] = await tx
+        .select({ totalBytes: sql<string>`COALESCE(sum(size_bytes), 0)::bigint` })
+        .from(transfers)
+        .where(and(eq(transfers.userId, user.id), isNull(transfers.objectDeletedAt)));
+
+      if (Number(userStoredRow?.totalBytes ?? 0) + sizeBytes > MAX_USER_STORED_BYTES) {
+        throw new AppError(
+          409,
+          'user_storage_full',
+          'You have used your 1 GB of space. Deleted files can take up to 2 hours to free it.',
+        );
+      }
 
       const [countRow] = await tx
         .select({ count: sql<number>`count(*)::int` })
