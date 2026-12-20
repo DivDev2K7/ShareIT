@@ -1,7 +1,7 @@
-import type { Transfer } from '@shareit/shared';
+import type { Transfer, VaultInfo } from '@shareit/shared';
 import { api } from './api.ts';
 import { packFiles } from './archive.ts';
-import { encrypt, encryptMeta, exportKey, generateKey } from './crypto.ts';
+import { decrypt, decryptMeta, encrypt, encryptMeta, exportKey, generateKey } from './crypto.ts';
 import { remember } from './localVault.ts';
 
 export type SendProgress = {
@@ -149,4 +149,67 @@ export async function sendFiles(
     }
     throw err;
   }
+}
+
+function downloadBlobWithProgress(
+  url: string,
+  onProgress: (percent: number) => void,
+): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', url);
+    xhr.responseType = 'arraybuffer';
+
+    xhr.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress(Math.round((ev.loaded / ev.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response instanceof ArrayBuffer) {
+        onProgress(100);
+        resolve(xhr.response);
+      } else {
+        reject(new Error(`Download failed (${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error during download'));
+    xhr.send();
+  });
+}
+
+export async function receiveFile(
+  shareToken: string,
+  info: VaultInfo,
+  key: CryptoKey,
+  onProgress: (percent: number) => void,
+): Promise<{ downloadsLeft: number }> {
+  const meta = await decryptMeta(key, info.encryptedMeta);
+
+  onProgress(0);
+  const { url, downloadsLeft } = await api<{ url: string; downloadsLeft: number }>(
+    `/api/vault/${shareToken}/download`,
+    {
+      method: 'POST',
+      headers: { 'x-access-token': info.accessToken },
+    },
+  );
+
+  const cipherBuffer = await downloadBlobWithProgress(url, onProgress);
+  const plainBuffer = await decrypt(key, cipherBuffer);
+
+  const blob = new Blob([plainBuffer], { type: meta.type || 'application/octet-stream' });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = meta.name;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+
+  return { downloadsLeft };
 }

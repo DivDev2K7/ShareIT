@@ -9,6 +9,7 @@ import { Home } from './pages/Home.tsx';
 import { Landing } from './pages/Landing.tsx';
 import { Login } from './pages/Login.tsx';
 import { Signup } from './pages/Signup.tsx';
+import { Vault } from './pages/Vault.tsx';
 
 const queryClient = new QueryClient();
 
@@ -75,7 +76,7 @@ export function App() {
               </RequireAuth>
             }
           />
-          <Route path="/vault/:token" element={<PlaceholderPage title="Vault" />} />
+          <Route path="/vault/:token" element={<Vault />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </BrowserRouter>
