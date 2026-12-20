@@ -32,7 +32,7 @@ Architecture:
    - Enter the remaining `sync: false` secrets in the Render dashboard, using a temporary placeholder for `APP_ORIGIN` (such as `https://example.com`) on the first deploy:
      - `DATABASE_URL` (Neon direct connection string), `REDIS_URL`, `APP_ORIGIN`, `S3_ENDPOINT`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
    - Once the service exists, copy its real `https://<your-service>.onrender.com` URL (with **no trailing slash**), set `APP_ORIGIN` to it in the Render dashboard, and redeploy.
-   - Check `TRUST_PROXY_HOPS` using the `x-ratelimit-remaining` header on `/api/auth/login` (see the plan's check).
+   - `TRUST_PROXY_HOPS` is `3` for Render (measured: with 1 or 2 the API sees a changing proxy address). To re-check, send several requests to `/api/auth/login`: `x-ratelimit-remaining` must fall by one each time, also with a faked `X-Forwarded-For`.
 
 6. **Configure Bucket CORS & Lifecycle**
    - In **Git Bash**, read your keys without saving them to shell history, run `deploy/setup-bucket.sh` with your real Render URL, then unset them:
