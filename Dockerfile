@@ -26,4 +26,4 @@ RUN chown -R node:node /app
 USER node
 ENV WEB_DIST=/app/apps/web/dist
 EXPOSE 3000
-CMD ["sh", "-c", "node apps/api/src/db/migrate.ts && node apps/api/src/server.ts"]
+CMD ["sh", "-c", "node apps/api/src/db/migrate.ts && exec node apps/api/src/server.ts"]

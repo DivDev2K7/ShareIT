@@ -10,7 +10,7 @@ Temporary, browser-encrypted file transfer. Files are encrypted in the sender's 
 | Python | Cleanup worker that destroys expired files | `apps/worker` |
 | SQL | Database migrations, atomic download count, analytics | `apps/api/drizzle`, API queries |
 | HTML and CSS | Page shell, theme, background artwork | `apps/web` |
-| HCL / YAML | Render & GitHub Actions deployment config | `render.yaml`, `.github/workflows` |
+| YAML | Render & GitHub Actions deployment config | `render.yaml`, `.github/workflows` |
 | Bash | Bucket CORS and lifecycle setup | `deploy/setup-bucket.sh` |
 | Dockerfile | Container images | `Dockerfile`, `apps/worker` |
 

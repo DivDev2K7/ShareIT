@@ -13,6 +13,8 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     env:
       STORAGE_DRIVER: s3
       DATABASE_URL: ${{ secrets.DATABASE_URL }}

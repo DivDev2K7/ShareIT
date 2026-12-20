@@ -11,7 +11,7 @@ Architecture:
 
 1. **Neon (Postgres)**
    - Create a project in **Singapore** (without adding a card).
-   - Copy the pooled/TLS `DATABASE_URL`.
+   - Copy the **direct** (non-pooled) TLS `DATABASE_URL`. (The app manages its own pool, and the Python worker's prepared statements can fail behind a pooler.)
 
 2. **Upstash (Redis)**
    - Create a Redis database in **Singapore** (without adding a card).
@@ -20,22 +20,32 @@ Architecture:
 3. **Tigris (Bucket)**
    - Create a private bucket (without adding a card), with **Soft Delete** and **snapshots** turned **off** so deleted files do not remain.
    - Create an access key (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) scoped to **only** this bucket.
-   - Configure CORS and the 9-day safety-net expiration rule using `deploy/setup-bucket.sh`:
+
+4. **GitHub Actions (Cleanup Worker)**
+   - Push the project to your GitHub repository.
+   - In **Settings → Secrets and variables → Actions**, add:
+     - `DATABASE_URL` (Neon direct connection string), `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION` (`auto`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+   - Note: GitHub automatically disables scheduled workflows in public repositories after **60 days** without repository activity. To re-enable, open **Actions → Cleanup Worker → Enable workflow**.
+
+5. **Render (Web Service)**
+   - Create a Blueprint from your GitHub repo using `render.yaml` (`plan: free`, `region: singapore`). `SIGNING_SECRET` is generated automatically (`generateValue: true`).
+   - Enter the remaining `sync: false` secrets in the Render dashboard, using a temporary placeholder for `APP_ORIGIN` (such as `https://example.com`) on the first deploy:
+     - `DATABASE_URL` (Neon direct connection string), `REDIS_URL`, `APP_ORIGIN`, `S3_ENDPOINT`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+   - Once the service exists, copy its real `https://<your-service>.onrender.com` URL (with **no trailing slash**), set `APP_ORIGIN` to it in the Render dashboard, and redeploy.
+   - Check `TRUST_PROXY_HOPS` using the `x-ratelimit-remaining` header on `/api/auth/login` (see the plan's check).
+
+6. **Configure Bucket CORS & Lifecycle**
+   - In **Git Bash**, read your keys without saving them to shell history, run `deploy/setup-bucket.sh` with your real Render URL, then unset them:
      ```bash
-     AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
-       bash deploy/setup-bucket.sh <bucket> <s3_endpoint> https://<your-render-url>
+     read -rsp "AWS_ACCESS_KEY_ID: " AWS_ACCESS_KEY_ID; echo
+     read -rsp "AWS_SECRET_ACCESS_KEY: " AWS_SECRET_ACCESS_KEY; echo
+     export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+     bash deploy/setup-bucket.sh <bucket> <s3_endpoint> https://<your-service>.onrender.com
+     unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
      ```
 
-4. **Render (Web Service)**
-   - Create a Blueprint or Docker Web Service from your GitHub repo using `render.yaml` (`plan: free`, `region: singapore`).
-   - Set all `sync: false` secrets in the Render dashboard:
-     - `DATABASE_URL`, `REDIS_URL`, `APP_ORIGIN` (`https://<your-service>.onrender.com`), `SIGNING_SECRET` (random 32+ chars), `S3_ENDPOINT`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
-   - Verify `TRUST_PROXY_HOPS` against the actual `X-Forwarded-For` hops arriving at Render.
-
-5. **GitHub Actions (Cleanup Worker)**
-   - In your GitHub repository **Settings → Secrets and variables → Actions**, add:
-     - `DATABASE_URL`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION` (`auto`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
-   - Note: GitHub automatically disables scheduled workflows in public repositories after **60 days** without repository activity. To re-enable, open **Actions → Cleanup Worker → Enable workflow**.
+7. **Run Cleanup Once by Hand**
+   - Open GitHub **Actions → Cleanup Worker → Run workflow** to verify the cleanup job succeeds.
 
 ## 2. Deploy & Roll Back
 

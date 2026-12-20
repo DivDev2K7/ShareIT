@@ -1,6 +1,7 @@
-.env*
+**/.env*
 .git
-node_modules
+**/node_modules
+**/dist
 storage-data
 storage-data-test
 test-results
