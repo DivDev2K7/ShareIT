@@ -10,6 +10,8 @@ import pytest
 from storage import LocalStorage, S3Storage
 from worker import run_cleanup
 
+WORKER = str(Path(__file__).with_name("worker.py"))
+
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://shareit:shareit@127.0.0.1:5432/shareit_test"
@@ -347,7 +349,7 @@ def test_worker_once_cli_exit_codes(conn, tmp_path: Path):
         "STORAGE_DRIVER": "local",
         "LOCAL_STORAGE_DIR": str(tmp_path),
     }
-    res_ok = subprocess.run([sys.executable, "worker.py", "--once"], env=env_ok, capture_output=True)
+    res_ok = subprocess.run([sys.executable, WORKER, "--once"], env=env_ok, capture_output=True)
     assert res_ok.returncode == 0
 
     env_bad = {
@@ -356,7 +358,7 @@ def test_worker_once_cli_exit_codes(conn, tmp_path: Path):
         "STORAGE_DRIVER": "local",
         "LOCAL_STORAGE_DIR": str(tmp_path),
     }
-    res_bad = subprocess.run([sys.executable, "worker.py", "--once"], env=env_bad, capture_output=True)
+    res_bad = subprocess.run([sys.executable, WORKER, "--once"], env=env_bad, capture_output=True)
     assert res_bad.returncode != 0
 
 
@@ -398,6 +400,6 @@ def test_worker_once_exits_nonzero_when_one_delete_fails_and_cleans_others(conn,
         "STORAGE_DRIVER": "local",
         "LOCAL_STORAGE_DIR": str(tmp_path),
     }
-    res = subprocess.run([sys.executable, "worker.py", "--once"], env=env, capture_output=True)
+    res = subprocess.run([sys.executable, WORKER, "--once"], env=env, capture_output=True)
     assert res.returncode != 0
     assert not (tmp_path / key_ok).exists()
