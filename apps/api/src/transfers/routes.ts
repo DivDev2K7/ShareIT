@@ -289,13 +289,17 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
           ne(transfers.status, 'deleted'),
         ),
       )
-      .returning({ storageKey: transfers.storageKey });
+      .returning({ id: transfers.id, storageKey: transfers.storageKey });
 
     if (!deleted) {
       throw new AppError(404, 'not_found', 'Transfer not found.');
     }
 
     await app.storage.delete(deleted.storageKey);
+    await app.db
+      .update(transfers)
+      .set({ objectDeletedAt: sql`now()` })
+      .where(eq(transfers.id, deleted.id));
     return reply.status(204).send();
   });
 }

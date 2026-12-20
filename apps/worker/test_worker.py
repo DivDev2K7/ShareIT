@@ -1,0 +1,244 @@
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import uuid
+import psycopg
+import pytest
+
+from storage import LocalStorage
+from worker import run_cleanup
+
+
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL", "postgresql://shareit:shareit@127.0.0.1:5432/shareit_test"
+)
+
+
+@pytest.fixture()
+def conn():
+    with psycopg.connect(DATABASE_URL) as c:
+        with c.cursor() as cur:
+            cur.execute("TRUNCATE TABLE download_events, transfers, users CASCADE")
+        c.commit()
+        yield c
+
+
+def insert_user(conn, email="worker@example.com"):
+    user_id = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO users (id, email, password_hash) VALUES (%s, %s, %s)",
+            (user_id, email, "hash"),
+        )
+    conn.commit()
+    return user_id
+
+
+def insert_transfer(
+    conn,
+    user_id,
+    *,
+    status="active",
+    deleted_reason=None,
+    downloads_left=3,
+    created_at,
+    expires_at=None,
+    last_grant_at=None,
+    deleted_at=None,
+    object_deleted_at=None,
+):
+    tid = str(uuid.uuid4())
+    key = str(uuid.uuid4())
+    token = f"tok-{tid}"
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO transfers (
+                id, user_id, share_token, storage_key, encrypted_meta,
+                size_bytes, expiry_seconds, max_downloads, downloads_left,
+                status, deleted_reason, created_at, expires_at, last_grant_at,
+                deleted_at, object_deleted_at
+            ) VALUES (
+                %s, %s, %s, %s, 'meta', 64, 3600, 3, %s,
+                %s, %s, %s, %s, %s, %s, %s
+            )
+            """,
+            (
+                tid,
+                user_id,
+                token,
+                key,
+                downloads_left,
+                status,
+                deleted_reason,
+                created_at,
+                expires_at,
+                last_grant_at,
+                deleted_at,
+                object_deleted_at,
+            ),
+        )
+    conn.commit()
+    return tid, key
+
+
+def test_cleans_four_cases_and_leaves_active_and_recent_grant(conn, tmp_path: Path):
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    user_id = insert_user(conn)
+    storage = LocalStorage(tmp_path)
+
+    def make_file(key: str):
+        (tmp_path / key).write_bytes(b"cipher")
+
+    # 1. Expired
+    exp_id, exp_key = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        downloads_left=2,
+        created_at=now - timedelta(hours=2),
+        expires_at=now - timedelta(minutes=10),
+    )
+    make_file(exp_key)
+
+    # 2. Exhausted
+    exh_id, exh_key = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        downloads_left=0,
+        created_at=now - timedelta(hours=2),
+        expires_at=now + timedelta(hours=2),
+        last_grant_at=now - timedelta(minutes=10),
+    )
+    make_file(exh_key)
+
+    # 3. Pending > 1 hour (abandoned)
+    abn_id, abn_key = insert_transfer(
+        conn,
+        user_id,
+        status="pending",
+        created_at=now - timedelta(hours=1, minutes=5),
+    )
+    make_file(abn_key)
+
+    # 4. Deleted by user with remaining object
+    del_id, del_key = insert_transfer(
+        conn,
+        user_id,
+        status="deleted",
+        deleted_reason="user",
+        created_at=now - timedelta(hours=2),
+        deleted_at=now - timedelta(minutes=10),
+    )
+    make_file(del_key)
+
+    # 5. Active transfer (untouched)
+    act_id, act_key = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        downloads_left=2,
+        created_at=now - timedelta(minutes=30),
+        expires_at=now + timedelta(hours=1),
+    )
+    make_file(act_key)
+
+    # 6. Exhausted with grant 1 minute ago (skipped)
+    recent_id, recent_key = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        downloads_left=0,
+        created_at=now - timedelta(hours=1),
+        expires_at=now + timedelta(hours=1),
+        last_grant_at=now - timedelta(minutes=1),
+    )
+    make_file(recent_key)
+
+    res = run_cleanup(conn, storage, now)
+    assert res.purged == 4
+    assert res.failed == 0
+
+    for key in (exp_key, exh_key, abn_key, del_key):
+        assert not (tmp_path / key).exists()
+    for key in (act_key, recent_key):
+        assert (tmp_path / key).exists()
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, status, deleted_reason, object_deleted_at FROM transfers")
+        rows = {str(r[0]): r for r in cur.fetchall()}
+
+    assert rows[exp_id][1] == "deleted" and rows[exp_id][2] == "expired" and rows[exp_id][3] is not None
+    assert rows[exh_id][1] == "deleted" and rows[exh_id][2] == "exhausted" and rows[exh_id][3] is not None
+    assert rows[abn_id][1] == "deleted" and rows[abn_id][2] == "abandoned" and rows[abn_id][3] is not None
+    assert rows[del_id][1] == "deleted" and rows[del_id][2] == "user" and rows[del_id][3] is not None
+    assert rows[act_id][1] == "active" and rows[act_id][3] is None
+    assert rows[recent_id][1] == "active" and rows[recent_id][3] is None
+
+    # Running twice is harmless
+    res2 = run_cleanup(conn, storage, now)
+    assert res2.purged == 0
+    assert res2.failed == 0
+
+
+def test_storage_failure_does_not_block_other_rows_and_retries_next_run(conn, tmp_path: Path):
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    user_id = insert_user(conn)
+
+    id1, key1 = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        created_at=now - timedelta(hours=2),
+        expires_at=now - timedelta(minutes=10),
+    )
+    id2, key2 = insert_transfer(
+        conn,
+        user_id,
+        status="active",
+        created_at=now - timedelta(hours=2),
+        expires_at=now - timedelta(minutes=10),
+    )
+    (tmp_path / key1).write_bytes(b"a")
+    (tmp_path / key2).write_bytes(b"b")
+
+    real_storage = LocalStorage(tmp_path)
+
+    class FlakyStorage:
+        def __init__(self):
+            self.fail_key = key1
+
+        def delete(self, key: str) -> None:
+            if key == self.fail_key:
+                raise OSError("disk busy")
+            real_storage.delete(key)
+
+    flaky = FlakyStorage()
+    res1 = run_cleanup(conn, flaky, now)
+    assert res1.purged == 1
+    assert res1.failed == 1
+    assert (tmp_path / key1).exists()
+    assert not (tmp_path / key2).exists()
+
+    # Next run succeeds
+    flaky.fail_key = None
+    res2 = run_cleanup(conn, flaky, now)
+    assert res2.purged == 1
+    assert res2.failed == 0
+    assert not (tmp_path / key1).exists()
+
+
+def test_local_storage_refuses_non_uuid_and_deletes_nothing(tmp_path: Path):
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"do-not-delete")
+    storage = LocalStorage(tmp_path)
+
+    with pytest.raises(ValueError):
+        storage.delete("../secret.txt")
+    with pytest.raises(ValueError):
+        storage.delete("secret.txt")
+
+    assert secret.exists()
+    # Missing valid UUID does not raise
+    storage.delete(str(uuid.uuid4()))

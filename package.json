@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "test": "npm --workspace=@shareit/api run test && npm --workspace=@shareit/web run test",
+    "test": "npm --workspace=@shareit/api run test && npm --workspace=@shareit/web run test && docker compose run --rm -e DATABASE_URL=postgresql://shareit:shareit@postgres:5432/shareit_test worker pytest",
     "typecheck": "npm --workspace=@shareit/shared run typecheck && npm --workspace=@shareit/api run typecheck && npm --workspace=@shareit/web run typecheck",
     "db:generate": "npm --workspace=@shareit/api run db:generate",
     "db:migrate": "npm --workspace=@shareit/api run db:migrate",

@@ -26,5 +26,17 @@ services:
       timeout: 5s
       retries: 10
 
+  worker:
+    build: ./apps/worker
+    environment:
+      DATABASE_URL: postgresql://shareit:shareit@postgres:5432/shareit
+      STORAGE_DRIVER: local
+      LOCAL_STORAGE_DIR: /app/storage-data
+    volumes:
+      - ./storage-data:/app/storage-data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:

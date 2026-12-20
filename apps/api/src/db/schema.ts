@@ -29,6 +29,7 @@ export const transfers = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
     lastGrantAt: timestamp('last_grant_at', { withTimezone: true, mode: 'date' }),
     deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'date' }),
+    objectDeletedAt: timestamp('object_deleted_at', { withTimezone: true, mode: 'date' }),
   },
   (table) => [
     index('transfers_user_created_idx').on(table.userId, table.createdAt),
