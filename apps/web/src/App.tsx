@@ -21,9 +21,14 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
   if (isLoading) {
     return (
-      <div className="mx-auto flex min-h-[50vh] max-w-6xl items-center px-4 text-white sm:px-8">
-        Loading…
-      </div>
+      <main className="mx-auto flex min-h-[calc(100vh-5.5rem)] w-full max-w-6xl items-center px-4 py-8 sm:px-8">
+        <div className="w-full max-w-[340px] rounded-3xl bg-white p-6 text-slate-900 shadow-2xl">
+          <p className="text-base font-semibold">Waking up ShareIt…</p>
+          <p className="mt-1 text-xs text-slate-600">
+            This can take up to a minute on the first visit.
+          </p>
+        </div>
+      </main>
     );
   }
 

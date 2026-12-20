@@ -16,6 +16,7 @@ const configSchema = z.object({
   S3_BUCKET: z.string().optional(),
   S3_REGION: z.string().min(1).default('auto'),
   MAX_STORED_BYTES: z.coerce.number().int().min(0).default(4_000_000_000),
+  WEB_DIST: z.string().optional(),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
 });
 
@@ -40,6 +41,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (!path.isAbsolute(data.LOCAL_STORAGE_DIR)) {
     data.LOCAL_STORAGE_DIR = path.resolve(REPO_ROOT, data.LOCAL_STORAGE_DIR);
+  }
+  if (data.WEB_DIST && !path.isAbsolute(data.WEB_DIST)) {
+    data.WEB_DIST = path.resolve(REPO_ROOT, data.WEB_DIST);
   }
   return data;
 }

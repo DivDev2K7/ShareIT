@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: shareit
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: STORAGE_DRIVER
+        value: s3
+      - key: S3_REGION
+        value: auto
+      - key: MAX_STORED_BYTES
+        value: "4000000000"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: WEB_DIST
+        value: /app/apps/web/dist
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: SIGNING_SECRET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false

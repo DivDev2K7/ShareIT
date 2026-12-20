@@ -1,0 +1,8 @@
+.env*
+.git
+node_modules
+storage-data
+storage-data-test
+test-results
+playwright-report
+blob-report

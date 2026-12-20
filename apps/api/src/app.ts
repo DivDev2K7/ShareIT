@@ -1,7 +1,9 @@
+import path from 'node:path';
 import type { Writable } from 'node:stream';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
 import { Redis } from 'ioredis';
 import type { ApiErrorBody } from '@shareit/shared';
 import { loadConfig, type Config } from './config.ts';
@@ -139,7 +141,34 @@ export async function buildApp(
     done();
   });
 
-  app.setNotFoundHandler((_request, reply) => {
+  app.addHook('onSend', (_request, reply, payload, done) => {
+    if (config.NODE_ENV === 'production') {
+      let connectSrc = "'self'";
+      if (config.S3_ENDPOINT) {
+        const u = new URL(config.S3_ENDPOINT);
+        connectSrc = `'self' ${u.origin} https://*.${u.host}`;
+      }
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      reply.header('Referrer-Policy', 'no-referrer');
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header(
+        'Content-Security-Policy',
+        `default-src 'self'; connect-src ${connectSrc}; frame-ancestors 'none'`,
+      );
+    }
+    done(null, payload);
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    if (
+      config.WEB_DIST &&
+      request.method === 'GET' &&
+      !request.url.startsWith('/api/') &&
+      !request.url.startsWith('/assets/')
+    ) {
+      reply.header('Cache-Control', 'no-store');
+      return reply.sendFile('index.html');
+    }
     const body: ApiErrorBody = {
       error: { code: 'not_found', message: 'Route not found.' },
     };
@@ -194,6 +223,21 @@ export async function buildApp(
   await app.register(statsRoutes);
   if (config.STORAGE_DRIVER === 'local' && storage instanceof LocalStorage) {
     await registerLocalBlobRoutes(app, storage);
+  }
+
+  if (config.WEB_DIST) {
+    await app.register(fastifyStatic, {
+      root: config.WEB_DIST,
+      wildcard: false,
+      index: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.header('Cache-Control', 'no-store');
+        }
+      },
+    });
   }
 
   return app;

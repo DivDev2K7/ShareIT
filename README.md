@@ -10,9 +10,9 @@ Temporary, browser-encrypted file transfer. Files are encrypted in the sender's 
 | Python | Cleanup worker that destroys expired files | `apps/worker` |
 | SQL | Database migrations, atomic download count, analytics | `apps/api/drizzle`, API queries |
 | HTML and CSS | Page shell, theme, background artwork | `apps/web` |
-| HCL (Terraform) | AWS setup as code | `deploy/terraform` |
-| Bash | Deploy and rollback scripts | `deploy/*.sh` |
-| Dockerfile | Container images | `apps/worker`, `deploy` |
+| HCL / YAML | Render & GitHub Actions deployment config | `render.yaml`, `.github/workflows` |
+| Bash | Bucket CORS and lifecycle setup | `deploy/setup-bucket.sh` |
+| Dockerfile | Container images | `Dockerfile`, `apps/worker` |
 
 ## Local Setup
 
@@ -45,3 +45,5 @@ npm test
 - **No password reset:** Accounts have no email verification or password reset. If you lose your password, your account cannot be recovered.
 - **File names only on the original device:** File names and keys for your upload history are stored in `localStorage` on the browser that uploaded them. On another device, history shows `"Encrypted file"`.
 - **Web server trust:** As with any web app, whoever controls the web server could ship altered JavaScript.
+- **Slow first visit:** On free hosting, the web service sleeps after 15 minutes of inactivity and can take about a minute to wake up.
+- **Cleanup delay:** Expired or deleted files are removed from bucket storage by the scheduled cleanup job within about 30 minutes.
