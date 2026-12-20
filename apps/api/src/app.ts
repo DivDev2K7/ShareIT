@@ -1,6 +1,19 @@
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
+import { Redis } from 'ioredis';
 import type { ApiErrorBody } from '@shareit/shared';
 import { loadConfig, type Config } from './config.ts';
+import { createDb, type DbClient } from './db/client.ts';
+import { authRoutes } from './auth/routes.ts';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    db: DbClient;
+    redis: Redis;
+    config: Config;
+  }
+}
 
 export class AppError extends Error {
   readonly statusCode: number;
@@ -13,8 +26,12 @@ export class AppError extends Error {
   }
 }
 
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 export async function buildApp(providedConfig?: Config): Promise<FastifyInstance> {
   const config = providedConfig ?? loadConfig();
+  const { db, pool } = createDb(config.DATABASE_URL);
+  const redis = new Redis(config.REDIS_URL);
 
   const app = Fastify({
     trustProxy:
@@ -23,6 +40,30 @@ export async function buildApp(providedConfig?: Config): Promise<FastifyInstance
         : false,
     disableRequestLogging: true,
     logger: config.NODE_ENV !== 'test',
+  });
+
+  app.decorate('config', config);
+  app.decorate('db', db);
+  app.decorate('redis', redis);
+
+  app.addHook('onClose', async () => {
+    await redis.quit();
+    await pool.end();
+  });
+
+  await app.register(cookie);
+  await app.register(rateLimit, {
+    global: false,
+    redis,
+  });
+
+  app.addHook('onRequest', async (request) => {
+    if (STATE_CHANGING_METHODS.has(request.method)) {
+      const origin = request.headers.origin;
+      if (origin !== undefined && origin !== config.APP_ORIGIN) {
+        throw new AppError(403, 'forbidden_origin', 'Invalid request origin.');
+      }
+    }
   });
 
   app.addHook('onResponse', (request, reply, done) => {
@@ -74,6 +115,8 @@ export async function buildApp(providedConfig?: Config): Promise<FastifyInstance
   app.get('/api/health', async () => {
     return { ok: true };
   });
+
+  await app.register(authRoutes);
 
   return app;
 }
