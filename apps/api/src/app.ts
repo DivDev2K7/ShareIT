@@ -7,12 +7,15 @@ import type { ApiErrorBody } from '@shareit/shared';
 import { loadConfig, type Config } from './config.ts';
 import { createDb, type DbClient } from './db/client.ts';
 import { authRoutes } from './auth/routes.ts';
+import { createStorage, type Storage } from './storage/index.ts';
+import { LocalStorage, registerLocalBlobRoutes } from './storage/local.ts';
 
 declare module 'fastify' {
   interface FastifyInstance {
     db: DbClient;
     redis: Redis;
     config: Config;
+    storage: Storage;
   }
 }
 
@@ -92,9 +95,12 @@ export async function buildApp(
     app.log.error({ err: { message: err.message } }, 'Redis client error');
   });
 
+  const storage = createStorage(config);
+
   app.decorate('config', config);
   app.decorate('db', db);
   app.decorate('redis', redis);
+  app.decorate('storage', storage);
 
   app.addHook('onClose', async () => {
     await redis.quit();
@@ -180,6 +186,9 @@ export async function buildApp(
   });
 
   await app.register(authRoutes);
+  if (config.STORAGE_DRIVER === 'local' && storage instanceof LocalStorage) {
+    await registerLocalBlobRoutes(app, storage);
+  }
 
   return app;
 }
